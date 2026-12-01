@@ -122,7 +122,7 @@ fn main() -> eframe::Result {
     };
 
     let run = eframe::run_native(
-        "BitChord",
+        "Solace",
         options,
         Box::new(|cc| {
             let ctx = cc.egui_ctx.clone();

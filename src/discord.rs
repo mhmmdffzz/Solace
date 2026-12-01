@@ -140,7 +140,7 @@ const DEFAULT_BUTTON1: &str = "Listen on YouTube Music";
 const DEFAULT_BUTTON2: &str = "Visit Solace";
 const PROJECT_URL: &str = "https://github.com/mhmmdffzz/Solace";
 /// The cover when a song has no artwork URL: the card always has one, as the old app's did.
-const FALLBACK_ART: &str = "https://raw.githubusercontent.com/kushagrasinghx/BitChord/main/app/src/main/ic_launcher-playstore.png";
+const FALLBACK_ART: &str = "https://raw.githubusercontent.com/mhmmdffzz/Solace/main/Logo.png";
 
 /// What the worker is told: a new presence, or new wording for the card.
 enum Msg {

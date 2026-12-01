@@ -43,7 +43,7 @@ pub fn default_folder() -> PathBuf {
     let base = directories::UserDirs::new()
         .and_then(|u| u.audio_dir().map(Path::to_path_buf).or_else(|| Some(u.home_dir().join("Music"))))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("BitChord")
+    base.join("Solace")
 }
 
 /// Load the index; `folder` is the saved setting (empty for the default).

@@ -64,8 +64,9 @@ jobs:
           foreach ($b in @(@{ dir = "target\release"; suffix = "" }, @{ dir = "target\aarch64-pc-windows-msvc\release"; suffix = "-arm64" })) {
             $out = "installer\Output\portable$($b.suffix)"
             New-Item -ItemType Directory -Force $out | Out-Null
-            Copy-Item "$($b.dir)\bitchord.exe", "$($b.dir)\WebView2Loader.dll", installer\portable.txt, README.md, LICENSE $out
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\solace-uncontinued-portable-$env:VERSION$($b.suffix).zip" -C $out bitchord.exe WebView2Loader.dll portable.txt README.md LICENSE
+            Copy-Item "$($b.dir)\bitchord.exe" "$out\Solace.exe"
+            Copy-Item "$($b.dir)\WebView2Loader.dll", installer\portable.txt, README.md, LICENSE $out
+            & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\solace-uncontinued-portable-$env:VERSION$($b.suffix).zip" -C $out Solace.exe WebView2Loader.dll portable.txt README.md LICENSE
             if ($LASTEXITCODE) { exit 1 }
           }
 
@@ -92,6 +93,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev
+
+      - name: Test
+        run: cargo test --locked
 
       - name: Build
         run: |
@@ -120,62 +124,9 @@ jobs:
             out/solace-uncontinued-portable-${{ env.VERSION }}-linux-x86_64.tar.gz
           if-no-files-found: error
 
-  macos:
-    runs-on: macos-latest
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Test
-        run: cargo test --locked --target aarch64-apple-darwin
-
-      - name: Build
-        run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
-          echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
-
-      - name: Build installers and portable zips
-        run: |
-          for arch in aarch64 x86_64; do
-            bin="target/$arch-apple-darwin/release/bitchord"
-            stage="out/dmg-$arch"
-            dmg="out/solace-uncontinued-setup-$VERSION-macos-$arch.dmg"
-            mkdir -p "$stage"
-            sh macos/bundle.sh "$bin" "$VERSION" "$stage"
-            ln -s /Applications "$stage/Applications"
-            for try in 1 2 3; do
-              hdiutil create -volname "Solace" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
-              sleep 10
-            done
-            [ -f "$dmg" ]
-            dir="solace-uncontinued-portable-$VERSION-macos-$arch"
-            mkdir -p "out/$dir"
-            sh macos/bundle.sh "$bin" "$VERSION" "out/$dir" portable
-            cp README.md LICENSE "out/$dir/"
-            ditto -c -k --norsrc --keepParent "out/$dir" "out/$dir.zip"
-          done
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: |
-            out/solace-uncontinued-setup-${{ env.VERSION }}-macos-aarch64.dmg
-            out/solace-uncontinued-portable-${{ env.VERSION }}-macos-aarch64.zip
-            out/solace-uncontinued-setup-${{ env.VERSION }}-macos-x86_64.dmg
-            out/solace-uncontinued-portable-${{ env.VERSION }}-macos-x86_64.zip
-          if-no-files-found: error
-
   publish:
     if: github.ref_type == 'tag'
-    needs: [windows, linux, macos]
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -183,28 +134,31 @@ jobs:
           path: files
           merge-multiple: true
 
-      - name: Publish GitHub Release
+      - name: Compute checksums and publish Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          ls -lh files
+          cd files
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
           ver="${GITHUB_REF_NAME#v}"
-          cat > release_notes.md <<EOF
+          cat > ../release_notes.md <<EOF
           ## Solace v${ver} (Uncontinued)
 
-          Native Rust desktop build (egui + rodio) for Windows, macOS, and Linux.
+          Native Rust desktop build (egui + rodio) - full in-app Solace branding & Quiet Soundwave icon.
 
           ### Downloads
           - **Windows x64**: \`solace-uncontinued-setup-${ver}.exe\` (installer) or \`solace-uncontinued-portable-${ver}.zip\`
           - **Windows ARM64**: \`solace-uncontinued-setup-${ver}-arm64.exe\` or \`solace-uncontinued-portable-${ver}-arm64.zip\`
-          - **macOS (Apple Silicon / Intel)**: \`.dmg\` installer or portable \`.zip\`
-          - **Linux (x86_64)**: installer \`.tar.gz\` or portable \`.tar.gz\`
+          - **Linux (x86_64)**: \`solace-uncontinued-${ver}-linux-x86_64.tar.gz\` or \`solace-uncontinued-portable-${ver}-linux-x86_64.tar.gz\`
+          - **Checksums**: \`SHA256SUMS.txt\`
 
-          > **Windows SmartScreen:** Because this build is unsigned, choose **More info -> Run anyway** if Windows prompts on first run.
+          > **Windows SmartScreen:** Because this build is unsigned, choose **More info -> Run anyway** if Windows prompts on first launch.
 
           Licensed under **GPL-3.0**.
           EOF
+          cd ..
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" files/* --clobber
             gh release edit "$GITHUB_REF_NAME" --title "Solace v${ver} (Uncontinued)" --notes-file release_notes.md --draft=false --latest

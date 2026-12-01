@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=BitChord
+Name=Solace
 GenericName=Music Player
-Comment=Native BitChord music client
+Comment=Native Solace music client
 Exec=bitchord
 Icon=bitchord
 Terminal=false
