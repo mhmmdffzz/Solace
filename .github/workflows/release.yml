@@ -1,0 +1,216 @@
+name: Release v2 (Uncontinued)
+
+on:
+  push:
+    tags: ["v2.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check versions match
+        shell: bash
+        run: |
+          cargo_ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          iss_ver=$(grep -m1 '#define AppVersion' installer/bitchord.iss | cut -d'"' -f2)
+          echo "Cargo.toml $cargo_ver, bitchord.iss $iss_ver"
+          [ "$cargo_ver" = "$iss_ver" ] || { echo "version mismatch"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$cargo_ver" ]; then
+            echo "tag $GITHUB_REF_NAME does not match v$cargo_ver"; exit 1
+          fi
+          echo "VERSION=$cargo_ver" >> "$GITHUB_ENV"
+
+      - name: Build x64
+        run: cargo build --release --locked
+
+      - name: Build ARM64
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc
+
+      - name: Stage WebView2Loader.dll
+        run: |
+          foreach ($t in @(@{ bin = "target\release"; arch = "x64" }, @{ bin = "target\aarch64-pc-windows-msvc\release"; arch = "arm64" })) {
+            $dll = Get-ChildItem -Path "$($t.bin)\build\*\out\$($t.arch)\WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $dll) { $dll = Get-ChildItem -Path "$HOME\.cargo\registry\src\*\webview2-com-sys-*\$($t.arch)\WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if (-not $dll) {
+              Write-Error "WebView2Loader.dll ($($t.arch)) not found under $($t.bin)\build"; exit 1
+            }
+            Copy-Item $dll.FullName "$($t.bin)\WebView2Loader.dll" -Force
+          }
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\bitchord.iss
+          if ($LASTEXITCODE) { exit 1 }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DArm64 installer\bitchord.iss
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Build portable zips
+        run: |
+          foreach ($b in @(@{ dir = "target\release"; suffix = "" }, @{ dir = "target\aarch64-pc-windows-msvc\release"; suffix = "-arm64" })) {
+            $out = "installer\Output\portable$($b.suffix)"
+            New-Item -ItemType Directory -Force $out | Out-Null
+            Copy-Item "$($b.dir)\bitchord.exe", "$($b.dir)\WebView2Loader.dll", installer\portable.txt, README.md, LICENSE $out
+            & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\solace-uncontinued-portable-$env:VERSION$($b.suffix).zip" -C $out bitchord.exe WebView2Loader.dll portable.txt README.md LICENSE
+            if ($LASTEXITCODE) { exit 1 }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            installer/Output/solace-uncontinued-setup-${{ env.VERSION }}.exe
+            installer/Output/solace-uncontinued-portable-${{ env.VERSION }}.zip
+            installer/Output/solace-uncontinued-setup-${{ env.VERSION }}-arm64.exe
+            installer/Output/solace-uncontinued-portable-${{ env.VERSION }}-arm64.zip
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev
+
+      - name: Build
+        run: |
+          cargo build --release --locked
+          echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+
+      - name: Build tarballs
+        run: |
+          dir="solace-uncontinued-$VERSION-linux-x86_64"
+          mkdir -p "out/$dir"
+          cp target/release/bitchord linux/install.sh linux/bitchord.desktop README.md LICENSE "out/$dir/"
+          cp assets/icon/icon.png "out/$dir/bitchord.png"
+          chmod 755 "out/$dir/bitchord" "out/$dir/install.sh"
+          tar -czf "out/$dir.tar.gz" -C out "$dir"
+          dir="solace-uncontinued-portable-$VERSION-linux-x86_64"
+          mkdir -p "out/$dir"
+          cp target/release/bitchord linux/portable.txt README.md LICENSE "out/$dir/"
+          chmod 755 "out/$dir/bitchord"
+          tar -czf "out/$dir.tar.gz" -C out "$dir"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            out/solace-uncontinued-${{ env.VERSION }}-linux-x86_64.tar.gz
+            out/solace-uncontinued-portable-${{ env.VERSION }}-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked --target aarch64-apple-darwin
+
+      - name: Build
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+
+      - name: Build installers and portable zips
+        run: |
+          for arch in aarch64 x86_64; do
+            bin="target/$arch-apple-darwin/release/bitchord"
+            stage="out/dmg-$arch"
+            dmg="out/solace-uncontinued-setup-$VERSION-macos-$arch.dmg"
+            mkdir -p "$stage"
+            sh macos/bundle.sh "$bin" "$VERSION" "$stage"
+            ln -s /Applications "$stage/Applications"
+            for try in 1 2 3; do
+              hdiutil create -volname "Solace" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
+              sleep 10
+            done
+            [ -f "$dmg" ]
+            dir="solace-uncontinued-portable-$VERSION-macos-$arch"
+            mkdir -p "out/$dir"
+            sh macos/bundle.sh "$bin" "$VERSION" "out/$dir" portable
+            cp README.md LICENSE "out/$dir/"
+            ditto -c -k --norsrc --keepParent "out/$dir" "out/$dir.zip"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            out/solace-uncontinued-setup-${{ env.VERSION }}-macos-aarch64.dmg
+            out/solace-uncontinued-portable-${{ env.VERSION }}-macos-aarch64.zip
+            out/solace-uncontinued-setup-${{ env.VERSION }}-macos-x86_64.dmg
+            out/solace-uncontinued-portable-${{ env.VERSION }}-macos-x86_64.zip
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -lh files
+          ver="${GITHUB_REF_NAME#v}"
+          cat > release_notes.md <<EOF
+          ## Solace v${ver} (Uncontinued)
+
+          Native Rust desktop build (egui + rodio) for Windows, macOS, and Linux.
+
+          ### Downloads
+          - **Windows x64**: \`solace-uncontinued-setup-${ver}.exe\` (installer) or \`solace-uncontinued-portable-${ver}.zip\`
+          - **Windows ARM64**: \`solace-uncontinued-setup-${ver}-arm64.exe\` or \`solace-uncontinued-portable-${ver}-arm64.zip\`
+          - **macOS (Apple Silicon / Intel)**: \`.dmg\` installer or portable \`.zip\`
+          - **Linux (x86_64)**: installer \`.tar.gz\` or portable \`.tar.gz\`
+
+          > **Windows SmartScreen:** Because this build is unsigned, choose **More info -> Run anyway** if Windows prompts on first run.
+
+          Licensed under **GPL-3.0**.
+          EOF
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" files/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "Solace v${ver} (Uncontinued)" --notes-file release_notes.md --draft=false --latest
+          else
+            gh release create "$GITHUB_REF_NAME" files/* \
+              --title "Solace v${ver} (Uncontinued)" \
+              --notes-file release_notes.md \
+              --latest
+          fi
