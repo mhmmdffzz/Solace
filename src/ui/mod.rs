@@ -5,6 +5,7 @@
 
 mod account;
 mod actions;
+mod backup;
 mod collections;
 mod dev;
 mod dialogs;
@@ -37,7 +38,7 @@ use crossbeam_channel::Receiver;
 use egui::{Color32, Ui};
 use souvlaki::MediaControlEvent;
 
-use crate::audio::{AudioEvent, AudioHandle};
+use crate::audio::{AudioCmd, AudioEvent, AudioHandle};
 use crate::backend::{ArtistPage, Backend, Explore, Library, Req, Resp, SearchResults};
 use crate::lyrics::LyricsSet;
 use crate::media::Media;
@@ -428,6 +429,20 @@ pub struct App {
     accent: Color32,
     /// Selected theme preset (see `preset.rs`).
     theme_id: String,
+    /// Independent accent override: "song", "theme", "system", or "#rrggbb".
+    accent_mode: String,
+    /// Pause automatically when the active output device disconnects.
+    pause_on_disconnect: bool,
+    /// Active sleep timer (smooth fade-out before pausing, or pause at end of current song).
+    sleep_timer: Option<SleepTimer>,
+    /// Launch on Windows startup (`HKCU\...\Run`) and start minimized to tray.
+    startup_enabled: bool,
+    startup_minimized: bool,
+    start_minimized_pending: bool,
+    /// Cached artwork/motion cache size (bytes) and settings backup worker slot.
+    cache_bytes: Arc<std::sync::Mutex<Option<u64>>>,
+    cache_checked: bool,
+    backup_result: Arc<std::sync::Mutex<Option<backup::BackupResult>>>,
     /// Preset whose chrome (glass, corner radius) is installed in the egui style.
     chrome_applied: Option<String>,
     /// Light or dark pages (the ytm-rs theme's; see `light_pages`).
@@ -570,6 +585,13 @@ pub struct App {
 
 /// Longest crossfade offered, in seconds.
 pub(super) const CROSSFADE_MAX: u32 = 12;
+
+/// Sleep timer mode: fade out gently over 8 s before pausing, or stop after the current song.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum SleepTimer {
+    At { end_at: f64, base_vol: Option<f32> },
+    EndOfSong,
+}
 
 /// The song an Automix handoff came from. Its last stretch is still what you hear
 /// while the next one eases in, so the player keeps showing it (with its art and
@@ -775,8 +797,21 @@ impl App {
             upgrade_asked: false,
             disable_direct_stream,
             art_changed: -10.0,
-            accent: theme::RED,
-            theme_id: crate::preset::DEFAULT_ID.to_owned(),
+            accent: theme::SOLACE_ACCENT,
+            theme_id: std::env::var("YTM_THEME")
+                .ok()
+                .or_else(|| get("theme"))
+                .filter(|id| crate::preset::all().iter().any(|p| p.id == *id))
+                .unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned()),
+            accent_mode: get("accent_mode").filter(|s| !s.is_empty()).unwrap_or_else(|| "song".to_owned()),
+            pause_on_disconnect: get("pause_on_disconnect").is_none_or(|v| v == "1"),
+            sleep_timer: None,
+            startup_enabled: crate::startup::read_state().0,
+            startup_minimized: crate::startup::read_state().1,
+            start_minimized_pending: crate::startup::launched_minimized(),
+            cache_bytes: Default::default(),
+            cache_checked: false,
+            backup_result: Default::default(),
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
@@ -891,6 +926,7 @@ impl App {
         }
         jam::dev_hooks(&mut app);
         app.audio.set_normalize(app.normalize);
+        app.audio.set_pause_on_disconnect(app.pause_on_disconnect);
         app.set_crossfade();
         app
     }
@@ -1145,7 +1181,12 @@ impl App {
     }
 
     fn accent_color(&self) -> Color32 {
-        let c = self.look().accent(self.accent);
+        let c = match self.accent_mode.as_str() {
+            "song" => self.accent,
+            "system" => theme::system_accent().unwrap_or(self.accent),
+            "theme" | "" => self.look().accent(self.accent),
+            hex => crate::preset::hex(hex).unwrap_or_else(|| self.look().accent(self.accent)),
+        };
         if theme::light() {
             // A pale cover colour would barely show on light pages: deepen it.
             let luma = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
@@ -1154,6 +1195,58 @@ impl App {
             }
         }
         c
+    }
+
+    pub(super) fn set_sleep_timer(&mut self, timer: Option<SleepTimer>) {
+        if let Some(SleepTimer::At { base_vol: Some(v), .. }) = self.sleep_timer {
+            self.audio.set_volume(v);
+        }
+        self.sleep_timer = timer;
+    }
+
+    pub(super) fn sleep_timer_label(&self, now: f64) -> String {
+        match self.sleep_timer {
+            None => "Off".to_owned(),
+            Some(SleepTimer::EndOfSong) => "End of song".to_owned(),
+            Some(SleepTimer::At { end_at, .. }) => {
+                let rem = (end_at - now).max(0.0).ceil() as u32;
+                let mins = rem / 60;
+                let secs = rem % 60;
+                if mins >= 1 {
+                    format!("{mins}:{secs:02} left")
+                } else {
+                    format!("{secs}s left")
+                }
+            }
+        }
+    }
+
+    fn tick_sleep_timer(&mut self, ctx: &egui::Context, now: f64) {
+        const FADE_SECS: f64 = 8.0;
+        let Some(SleepTimer::At { end_at, mut base_vol }) = self.sleep_timer else {
+            return;
+        };
+        let rem = end_at - now;
+        if rem <= 0.0 {
+            self.sleep_timer = None;
+            if self.playing() {
+                self.audio.send(AudioCmd::Pause);
+            }
+            if let Some(v) = base_vol {
+                self.audio.set_volume(v);
+            }
+            self.toast("Sleep timer finished");
+            return;
+        }
+        if rem <= FADE_SECS && self.playing() {
+            let base = *base_vol.get_or_insert_with(|| self.audio.volume());
+            let gain = (rem / FADE_SECS).clamp(0.0, 1.0) as f32;
+            self.audio.set_volume(base * gain);
+            self.sleep_timer = Some(SleepTimer::At { end_at, base_vol });
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
     }
 
     /// Whether pages draw light: only the ytm-rs theme has a light mode, and it follows
@@ -1266,6 +1359,8 @@ impl eframe::App for App {
         self.sync_lastfm();
         self.sync_server_queue(ctx, now);
         self.tick_updates(ctx, now);
+        self.tick_sleep_timer(ctx, now);
+        self.poll_backup();
         let np = widgets::NowPlaying {
             song: self.current_id().map(str::to_owned),
             source: self.queue_source.clone(),
@@ -1504,6 +1599,7 @@ impl eframe::App for App {
         });
         storage.set_string("account_cache", cache.and_then(|c| serde_json::to_string(&c).ok()).unwrap_or_default());
         storage.set_string("normalize", b(self.normalize));
+        storage.set_string("pause_on_disconnect", b(self.pause_on_disconnect));
         storage.set_string("log_volume", b(self.log_volume));
         storage.set_string("high_quality", b(self.high_quality));
         storage.set_string("play_songs", b(self.play_songs));
@@ -1554,6 +1650,7 @@ impl eframe::App for App {
         if std::env::var_os("YTM_THEME").is_none() {
             storage.set_string("theme", self.theme_id.clone());
         }
+        storage.set_string("accent_mode", self.accent_mode.clone());
         if dev_var("YTM_FONT").is_none() {
             storage.set_string("font", theme::font_choice());
         }

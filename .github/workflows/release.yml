@@ -24,8 +24,8 @@ jobs:
         shell: bash
         run: |
           cargo_ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          iss_ver=$(grep -m1 '#define AppVersion' installer/bitchord.iss | cut -d'"' -f2)
-          echo "Cargo.toml $cargo_ver, bitchord.iss $iss_ver"
+          iss_ver=$(grep -m1 '#define AppVersion' installer/solace.iss | cut -d'"' -f2)
+          echo "Cargo.toml $cargo_ver, solace.iss $iss_ver"
           [ "$cargo_ver" = "$iss_ver" ] || { echo "version mismatch"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$cargo_ver" ]; then
             echo "tag $GITHUB_REF_NAME does not match v$cargo_ver"; exit 1
@@ -54,9 +54,9 @@ jobs:
 
       - name: Build installer
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\bitchord.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\solace.iss
           if ($LASTEXITCODE) { exit 1 }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DArm64 installer\bitchord.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DArm64 installer\solace.iss
           if ($LASTEXITCODE) { exit 1 }
 
       - name: Build portable zips
@@ -106,14 +106,16 @@ jobs:
         run: |
           dir="solace-uncontinued-$VERSION-linux-x86_64"
           mkdir -p "out/$dir"
-          cp target/release/bitchord linux/install.sh linux/bitchord.desktop README.md LICENSE "out/$dir/"
-          cp assets/icon/icon.png "out/$dir/bitchord.png"
-          chmod 755 "out/$dir/bitchord" "out/$dir/install.sh"
+          cp target/release/bitchord "out/$dir/solace"
+          cp linux/install.sh linux/solace.desktop README.md LICENSE "out/$dir/"
+          cp assets/icon/icon.png "out/$dir/solace.png"
+          chmod 755 "out/$dir/solace" "out/$dir/install.sh"
           tar -czf "out/$dir.tar.gz" -C out "$dir"
           dir="solace-uncontinued-portable-$VERSION-linux-x86_64"
           mkdir -p "out/$dir"
-          cp target/release/bitchord linux/portable.txt README.md LICENSE "out/$dir/"
-          chmod 755 "out/$dir/bitchord"
+          cp target/release/bitchord "out/$dir/solace"
+          cp linux/portable.txt README.md LICENSE "out/$dir/"
+          chmod 755 "out/$dir/solace"
           tar -czf "out/$dir.tar.gz" -C out "$dir"
 
       - uses: actions/upload-artifact@v4
@@ -129,6 +131,8 @@ jobs:
     needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: files
@@ -142,13 +146,21 @@ jobs:
           cd files
           sha256sum * > SHA256SUMS.txt
           ls -lh
+          cd ..
           ver="${GITHUB_REF_NAME#v}"
-          cat > ../release_notes.md <<EOF
-          ## Solace v${ver} (Uncontinued)
-
-          Native Rust desktop build (egui + rodio) - full in-app Solace branding & Quiet Soundwave icon.
-
-          ### Downloads
+          section=$(awk -v ver="## v${ver}" '$0 == ver {f=1; next} f && /^## / {exit} f {print}' CHANGELOG.md || true)
+          {
+            if [ -n "$section" ]; then
+              echo "$section"
+              echo ""
+            else
+              echo "## Solace v${ver} (Uncontinued)"
+              echo ""
+              echo "Native Rust desktop build (egui + rodio)."
+              echo ""
+            fi
+            cat <<EOF
+          ## Downloads
           - **Windows x64**: \`solace-uncontinued-setup-${ver}.exe\` (installer) or \`solace-uncontinued-portable-${ver}.zip\`
           - **Windows ARM64**: \`solace-uncontinued-setup-${ver}-arm64.exe\` or \`solace-uncontinued-portable-${ver}-arm64.zip\`
           - **Linux (x86_64)**: \`solace-uncontinued-${ver}-linux-x86_64.tar.gz\` or \`solace-uncontinued-portable-${ver}-linux-x86_64.tar.gz\`
@@ -158,7 +170,7 @@ jobs:
 
           Licensed under **GPL-3.0**.
           EOF
-          cd ..
+          } > release_notes.md
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" files/* --clobber
             gh release edit "$GITHUB_REF_NAME" --title "Solace v${ver} (Uncontinued)" --notes-file release_notes.md --draft=false --latest

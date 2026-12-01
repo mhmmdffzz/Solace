@@ -29,6 +29,7 @@ mod opus;
 mod preset;
 mod shader;
 mod sponsorblock;
+mod startup;
 mod stream;
 mod theme;
 mod transfer;

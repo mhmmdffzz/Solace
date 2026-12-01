@@ -5,6 +5,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icon/icon.ico")
+            .set("ProductName", "Solace")
+            .set("FileDescription", "Solace")
+            .set("OriginalFilename", "Solace.exe")
+            .set("InternalName", "Solace")
+            .set("CompanyName", "mhmmdffzz")
             .set_manifest(MANIFEST)
             .compile()
             .expect("failed to embed Windows icon");

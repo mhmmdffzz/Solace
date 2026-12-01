@@ -1269,7 +1269,7 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
     settings_search_bar(ui, &mut app.settings_search);
     settings_account(app, ui);
     settings_playback(app, ui);
-    settings_downloads(ui);
+    settings_downloads(app, ui);
     settings_lyrics(app, ui);
     settings_artists(app, ui);
     settings_appearance(app, ui);
@@ -1431,6 +1431,42 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             output_device_picker(app, ui);
         });
         divider(ui);
+        setting_row(ui, "Pause when audio device disconnects", Some("Automatically pause playback if headphones or the active audio device unplugs, instead of switching straight to speakers."), |ui| {
+            if toggle(ui, &mut app.pause_on_disconnect, "Pause when audio device disconnects").changed() {
+                app.audio.set_pause_on_disconnect(app.pause_on_disconnect);
+            }
+        });
+        divider(ui);
+        let now = ui.input(|i| i.time);
+        let sleep_label = app.sleep_timer_label(now);
+        let mut sleep_pick: Option<Option<super::SleepTimer>> = None;
+        setting_row(ui, "Sleep timer", Some("Gently fade out volume and pause playback after a timer or at the end of the current song."), |ui| {
+            let btn = dropdown_button(ui, &sleep_label, 180.0, "Sleep timer");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(180.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                let choices: &[(&str, Option<super::SleepTimer>, bool)] = &[
+                    ("Off", None, app.sleep_timer.is_none()),
+                    ("15 minutes", Some(super::SleepTimer::At { end_at: now + 15.0 * 60.0, base_vol: None }), false),
+                    ("30 minutes", Some(super::SleepTimer::At { end_at: now + 30.0 * 60.0, base_vol: None }), false),
+                    ("45 minutes", Some(super::SleepTimer::At { end_at: now + 45.0 * 60.0, base_vol: None }), false),
+                    ("60 minutes", Some(super::SleepTimer::At { end_at: now + 60.0 * 60.0, base_vol: None }), false),
+                    ("End of this song", Some(super::SleepTimer::EndOfSong), matches!(app.sleep_timer, Some(super::SleepTimer::EndOfSong))),
+                ];
+                for (title, val, selected) in choices {
+                    if option_row(ui, title, *selected).clicked() {
+                        sleep_pick = Some(*val);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        if let Some(pick) = sleep_pick {
+            app.set_sleep_timer(pick);
+        }
+        divider(ui);
         setting_row(ui, "Automix", Some("Slide from one song into the next the way a DJ would: both hold their level for a moment, then swap in one smooth move, instead of a straight fade. The mix picks its own length, in phrases of 8 or 16 bars (16 on long songs), following the beat it hears."), |ui| {
             if toggle(ui, &mut app.automix, "Automix").changed() {
                 app.set_crossfade();
@@ -1550,7 +1586,7 @@ fn live_sources(app: &App) -> String {
 }
 
 /// Settings › Downloads.
-fn settings_downloads(ui: &mut Ui) {
+fn settings_downloads(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Downloads", None);
     if settings_group_shown(ui) {
         ui.label(
@@ -1559,6 +1595,10 @@ fn settings_downloads(ui: &mut Ui) {
                 .color(theme::text_dim()),
         );
         ui.add_space(12.0);
+    }
+    if !app.cache_checked {
+        app.cache_checked = true;
+        super::backup::refresh_cache_size(app.backend.data_dir().to_path_buf(), app.cache_bytes.clone(), ui.ctx().clone());
     }
     settings_card(ui, |ui| {
         let folder = crate::downloads::folder().display().to_string();
@@ -1571,6 +1611,22 @@ fn settings_downloads(ui: &mut Ui) {
                 crate::downloads::open_folder();
             }
         });
+        divider(ui);
+        let cached = *app.cache_bytes.lock().unwrap();
+        let cache_desc = match cached {
+            Some(bytes) => format!("{} used by cached album covers and artwork. Clearing keeps your settings, sign-ins and downloads.", super::backup::format_bytes(bytes)),
+            None => "Calculating cached artwork size…".to_owned(),
+        };
+        let mut clear_clicked = false;
+        setting_row(ui, "Cache", Some(&cache_desc), |ui| {
+            clear_clicked = pill(ui, "Clear cache", Some(icon::TRASH_2), false).clicked();
+        });
+        if clear_clicked {
+            let freed = super::backup::clear_cache(app.backend.data_dir());
+            ui.ctx().forget_all_images();
+            *app.cache_bytes.lock().unwrap() = Some(0);
+            app.toast(format!("Cleared {} of cached artwork", super::backup::format_bytes(freed)));
+        }
     });
 }
 
@@ -1701,6 +1757,61 @@ fn settings_artists(app: &mut App, ui: &mut Ui) {
 fn settings_appearance(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Appearance", None);
     settings_card(ui, |ui| {
+        let current_theme = crate::preset::get(&app.theme_id).name.as_str();
+        let mut theme_pick: Option<String> = None;
+        setting_row(ui, "Theme", Some("Visual preset for backgrounds, chrome, and lyrics. Includes Solace Midnight and community presets."), |ui| {
+            let btn = dropdown_button(ui, current_theme, 200.0, "Theme");
+            let just_opened = btn.clicked();
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(220.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    ui.add_space(4.0);
+                    for preset in crate::preset::all() {
+                        let on = preset.id == app.theme_id;
+                        let r = option_row(ui, &preset.name, on);
+                        if on && just_opened {
+                            r.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if r.clicked() {
+                            theme_pick = Some(preset.id.clone());
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+            });
+        });
+        if let Some(id) = theme_pick {
+            app.theme_id = id;
+            app.chrome_applied = None;
+        }
+        divider(ui);
+        let current_accent = theme::ACCENT_CHOICES
+            .iter()
+            .find(|(k, _)| *k == app.accent_mode)
+            .map_or("Song color", |(_, l)| *l);
+        let mut accent_pick: Option<String> = None;
+        setting_row(ui, "Accent color", Some("Choose your accent independently from your theme: follow the playing song's cover art, the theme's default, system accent, or a calm static colour."), |ui| {
+            let btn = dropdown_button(ui, current_accent, 200.0, "Accent color");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(200.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for (key, label) in theme::ACCENT_CHOICES {
+                    let on = app.accent_mode == *key || (app.accent_mode.is_empty() && *key == "song");
+                    if option_row(ui, label, on).clicked() {
+                        accent_pick = Some((*key).to_owned());
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        if let Some(mode) = accent_pick {
+            app.accent_mode = mode;
+        }
+        divider(ui);
         let desc = if cfg!(windows) {
             "Light or dark pages. System follows Windows' app mode. Now playing stays dark, over the album art."
         } else {
@@ -1771,6 +1882,42 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
     settings_card(ui, |ui| {
         setting_row(ui, "Close to tray", Some("Clicking × hides the window and keeps the music playing. Click the tray icon to bring it back, or right-click it to quit."), |ui| {
             toggle(ui, &mut app.close_to_tray, "Close to tray");
+        });
+        #[cfg(windows)]
+        {
+            divider(ui);
+            let mut sync_startup = false;
+            setting_row(ui, "Launch on Windows startup", Some("Start Solace automatically when you sign in to Windows (per-user, no administrator rights needed)."), |ui| {
+                if toggle(ui, &mut app.startup_enabled, "Launch on Windows startup").changed() {
+                    sync_startup = true;
+                }
+            });
+            if app.startup_enabled {
+                divider(ui);
+                setting_row(ui, "Start minimized to tray", Some("Keep Solace quietly in the system tray when launched at Windows startup."), |ui| {
+                    if toggle(ui, &mut app.startup_minimized, "Start minimized to tray").changed() {
+                        sync_startup = true;
+                    }
+                });
+            }
+            if sync_startup {
+                if let Err(e) = crate::startup::set(app.startup_enabled, app.startup_minimized) {
+                    app.toast(format!("Startup setting failed: {e}"));
+                    let (en, min) = crate::startup::read_state();
+                    app.startup_enabled = en;
+                    app.startup_minimized = min;
+                }
+            }
+        }
+        divider(ui);
+        setting_row(ui, "Settings backup", Some("Export or import your Solace preferences, theme, accent, shortcuts, and hi-res sources as a JSON file. Sign-in cookies are never exported."), |ui| {
+            if pill(ui, "Import", None, false).clicked() {
+                app.import_settings_dialog(ui.ctx());
+            }
+            ui.add_space(6.0);
+            if pill(ui, "Export", None, false).clicked() {
+                app.export_settings_dialog(ui.ctx());
+            }
         });
         divider(ui);
         setting_row(ui, "Collapse sidebar", Some("Show only icons in the sidebar, for narrow windows. The menu button at its top does the same."), |ui| {
@@ -2343,7 +2490,7 @@ pub(super) fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let t = theme::anim_bool(ui.ctx(), resp.id.with("t"), value, 0.16);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::SOLACE_ACCENT);
     let fade = if ui.is_enabled() { 1.0 } else { 0.4 };
     let off = theme::glass(0.16 + 0.06 * h);
     ui.painter().rect_filled(rect, 13.0, theme::with_alpha(theme::lerp_color(off, accent, t), fade));
@@ -2382,7 +2529,7 @@ fn seconds_slider(ui: &mut Ui, v: &mut u32, range: std::ops::RangeInclusive<u32>
     resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), value as f64, name));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::SOLACE_ACCENT);
     let t = (value - lo) as f32 / (hi - lo) as f32;
     let knob = pos2(egui::lerp(track.left()..=track.right(), t), track.center().y);
     ui.painter().rect_filled(track, 2.0, theme::glass(0.15));

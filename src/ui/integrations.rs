@@ -178,6 +178,22 @@ impl App {
     /// "Close to tray": × hides the window behind a tray icon; the icon brings it
     /// back or quits. eframe keeps running `logic` while the window is hidden.
     pub(super) fn tray_window(&mut self, ctx: &egui::Context) {
+        if self.start_minimized_pending {
+            self.start_minimized_pending = false;
+            if self.tray.is_none() {
+                let c = ctx.clone();
+                match crate::tray::Tray::new(crate::appicon::get(self.app_icon), move || c.request_repaint()) {
+                    Ok(t) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.tray = Some(t);
+                    }
+                    Err(e) => {
+                        log::warn!("tray icon unavailable on minimized start: {e:#}");
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                }
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) && self.close_to_tray && !self.exiting {
             let c = ctx.clone();
             match crate::tray::Tray::new(crate::appicon::get(self.app_icon), move || c.request_repaint()) {

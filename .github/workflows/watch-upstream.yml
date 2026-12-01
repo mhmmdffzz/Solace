@@ -1,0 +1,44 @@
+name: Watch Upstream (ytm-rs)
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check latest upstream ytm-rs release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          latest_json=$(gh api repos/grapedjuice/ytm-rs/releases/latest)
+          tag=$(echo "$latest_json" | jq -r '.tag_name // empty')
+          url=$(echo "$latest_json" | jq -r '.html_url // empty')
+          published=$(echo "$latest_json" | jq -r '.published_at // empty')
+          body=$(echo "$latest_json" | jq -r '.body // "(no release notes)"')
+          if [ -z "$tag" ]; then
+            echo "Could not determine upstream tag."
+            exit 0
+          fi
+          title="Upstream update: ytm-rs ${tag}"
+          existing=$(gh issue list --repo "$GH_REPO" --state all --search "$title in:title" --json title --jq '.[].title' | grep -Fx "$title" || true)
+          if [ -n "$existing" ]; then
+            echo "Issue already exists for ${tag}; skipping."
+            exit 0
+          fi
+          cat > issue_body.md <<EOF
+          Upstream \`grapedjuice/ytm-rs\` published a new release: **${tag}** (${published}).
+
+          - Release page: ${url}
+          - Review relevant backend/API fixes (e.g. \`src/innertube.rs\`, \`src/ytm.rs\`, \`src/stream.rs\`, \`src/login.rs\`) and cherry-pick into Solace \`v2\` without overwriting Solace branding or features.
+
+          ### Upstream Notes
+          ${body}
+          EOF
+          gh issue create --repo "$GH_REPO" --title "$title" --body-file issue_body.md

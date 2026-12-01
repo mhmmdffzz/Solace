@@ -75,6 +75,8 @@ pub struct AudioStatus {
     volume: AtomicU32,
     /// Turn loud tracks down to YouTube's loudness target.
     pub normalize: AtomicBool,
+    /// Pause automatically when the active output device disconnects (e.g. headphones unplugged).
+    pub pause_on_disconnect: AtomicBool,
     /// The volume slider follows loudness (cubic) rather than amplitude.
     log_volume: AtomicBool,
     /// Smoothed output loudness 0..1 (f32 bits), for audio-reactive visuals.
@@ -571,6 +573,10 @@ impl AudioHandle {
         self.send(AudioCmd::Volume(self.volume()));
     }
 
+    pub fn set_pause_on_disconnect(&self, on: bool) {
+        self.status.pause_on_disconnect.store(on, Ordering::Relaxed);
+    }
+
     /// Switches the slider's curve, moving it so the music stays as loud as it was.
     pub fn set_log_volume(&self, on: bool) {
         if self.status.log_volume.swap(on, Ordering::Relaxed) != on {
@@ -902,6 +908,7 @@ pub fn spawn(volume: f32, log_volume: bool, device: Option<String>, events: Send
     let status = Arc::new(AudioStatus::default());
     status.volume.store(volume.to_bits(), Ordering::Relaxed);
     status.log_volume.store(log_volume, Ordering::Relaxed);
+    status.pause_on_disconnect.store(true, Ordering::Relaxed);
     let st = status.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -1201,9 +1208,13 @@ fn run(
             Ok(AudioCmd::DeviceLost) => {
                 let was = output.device.clone();
                 output.open(tx.clone(), &status);
-                // The device itself went away, not a hiccup on the same one: pause, as
-                // unplugging headphones does, rather than carry on out of the speakers.
-                if output.device != was && !player.is_paused() && (current != 0 || !fading.is_empty()) {
+                // The device itself went away, not a hiccup on the same one: pause if enabled,
+                // as unplugging headphones does, rather than carry on out of the speakers.
+                if status.pause_on_disconnect.load(Ordering::Relaxed)
+                    && output.device != was
+                    && !player.is_paused()
+                    && (current != 0 || !fading.is_empty())
+                {
                     log::info!("audio: output device gone, pausing");
                     player.pause();
                     fading.iter().for_each(|f| f.player.pause());

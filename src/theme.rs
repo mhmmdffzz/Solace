@@ -16,8 +16,23 @@ const BG_LIGHT: Color32 = Color32::from_rgb(246, 244, 248);
 const TEXT_LIGHT: Color32 = Color32::from_rgb(22, 20, 26);
 const TEXT_DIM_LIGHT: Color32 = Color32::from_rgb(86, 82, 94);
 const TEXT_FAINT_LIGHT: Color32 = Color32::from_rgb(124, 118, 132);
-/// Default accent until a cover provides one (BitChord pink).
+/// Error & warning red.
 pub const RED: Color32 = Color32::from_rgb(0xFA, 0x58, 0x6A);
+/// Default calm Solace accent until a cover provides one (silver-lavender).
+pub const SOLACE_ACCENT: Color32 = Color32::from_rgb(0xA5, 0xB4, 0xFC);
+
+/// Independent accent colour choices in Settings -> Appearance.
+pub const ACCENT_CHOICES: &[(&str, &str)] = &[
+    ("song", "Song color"),
+    ("theme", "Theme default"),
+    ("system", "System"),
+    ("#a5b4fc", "Solace Silver"),
+    ("#60a5fa", "Ocean Blue"),
+    ("#34d399", "Emerald"),
+    ("#c084fc", "Violet"),
+    ("#fb7185", "Rose"),
+    ("#fbbf24", "Amber"),
+];
 
 /// Light or dark, as the app picked it for what's being drawn (see `set_mode`): the
 /// colours below follow it. Now playing always draws dark, over the album art.

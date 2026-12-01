@@ -1,12 +1,12 @@
-; Inno Setup script for BitChord.
+; Inno Setup script for Solace (Uncontinued).
 ; Build: cargo build --release, then
-;   iscc installer\bitchord.iss
-; Output: installer\Output\bitchord-setup-<version>.exe
+;   iscc installer\solace.iss
+; Output: installer\Output\solace-uncontinued-setup-<version>.exe
 ; ARM64: cargo build --release --target aarch64-pc-windows-msvc, then
-;   iscc /DArm64 installer\bitchord.iss  ->  bitchord-setup-<version>-arm64.exe
+;   iscc /DArm64 installer\solace.iss  ->  solace-uncontinued-setup-<version>-arm64.exe
 
 #define AppName "Solace"
-#define AppVersion "2.0.1"
+#define AppVersion "2.0.2"
 #define AppExe "Solace.exe"
 #ifdef Arm64
   #define Arch "arm64"
@@ -57,12 +57,12 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-; ytm-rs:// links (jam invites). HKA is HKCU for per-user installs, HKLM for all-users.
+; bitchord:// links (jam invites). HKA is HKCU for per-user installs, HKLM for all-users.
 ; The installed app also re-registers itself under HKCU on launch.
-Root: HKA; Subkey: "Software\Classes\ytm-rs"; ValueType: string; ValueName: ""; ValueData: "URL:ytm-rs Protocol"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\ytm-rs"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKA; Subkey: "Software\Classes\ytm-rs\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"",0"
-Root: HKA; Subkey: "Software\Classes\ytm-rs\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\bitchord"; ValueType: string; ValueName: ""; ValueData: "URL:bitchord Protocol"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\bitchord"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\bitchord\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"",0"
+Root: HKA; Subkey: "Software\Classes\bitchord\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 
 [UninstallDelete]
 ; Installers downloaded by the in-app updater.

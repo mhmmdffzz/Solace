@@ -1,5 +1,48 @@
 [
  {
+  "id": "solace-midnight",
+  "name": "Solace Midnight",
+  "creators": [
+   "mhmmdffzz"
+  ],
+  "blurb": "Calm midnight navy backdrop with quiet silver-lavender accents inspired by Solace's Quiet Soundwave icon.",
+  "background": {
+   "saturation": 1.15,
+   "scale": 1.15,
+   "np_dim": 0.62,
+   "page_dim": 0.72,
+   "reactive": 0.45,
+   "solid": "#0b0d14"
+  },
+  "accent": "#a5b4fc",
+  "lyrics": {
+   "font": "Inter",
+   "size": 1.15,
+   "anchor": 0.43,
+   "inactive_alpha": 0.24,
+   "falloff": 0.01,
+   "past_alpha": 0.12,
+   "blur": 1.4,
+   "lift": 2,
+   "blur_scope": "upcoming"
+  },
+  "cover": {
+   "radius": 14,
+   "size": 0.96
+  },
+  "chrome": {
+   "glass": 0.95,
+   "radius": 12
+  },
+  "app": {
+   "page_bg": "solid",
+   "sidebar": "glass",
+   "sidebar_alpha": 0.35,
+   "bar_alpha": 0.85,
+   "panel_radius": 12
+  }
+ },
+ {
   "id": "apple-music",
   "name": "Apple Music",
   "creators": [

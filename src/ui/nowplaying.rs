@@ -811,6 +811,7 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
         if widgets::menu_action(ui, Some(icon::RADIO), "Start radio") {
             app.actions.push(Action::Radio(track.clone()));
         }
+        sleep_timer_menu(app, ui);
         // Quality toggle at the bottom: revert when hi-res is playing, upgrade when not.
         let hires_playing = app.audio_info.as_ref().is_some_and(|(_, i)| i.lossless() || i.atmos);
         if hires_playing || !app.hires_sources.is_empty() {
@@ -834,11 +835,40 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
     let Some(shown) = app.lyric_prefs.choose(&id, set) else { return };
     let n = available.len();
     let mut pick = None;
-    menu_caption(ui, if n > 1 { "LYRICS SOURCE" } else { "LYRICS SOURCE · ONLY ONE FOUND" });
-    for p in &available {
-        if source_row(ui, p.name(), p.sync(), *p == shown) {
-            pick = Some(*p);
+    // Collapsible 1-row summary so the ⋯ menu stays compact instead of listing 7+ rows inline.
+    let open_id = egui::Id::new("np-lyrics-sources-open");
+    let mut sources_open = ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let resp = named(resp, "Lyrics source").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || sources_open, 0.12);
+        if h > 0.0 {
+            ui.painter().rect_filled(rect, 8.0, theme::glass(0.08 * h));
         }
+        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, "Lyrics source", theme::regular(14.0), theme::text());
+        let chev = if sources_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
+        widgets::icon_at(ui, pos2(rect.right() - 16.0, rect.center().y), chev, 14.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+        let label = widgets::galley(ui, shown.name(), theme::regular(12.5), theme::text_dim(), 116.0);
+        let lx = rect.right() - 28.0 - label.size().x;
+        ui.painter().galley(pos2(lx, rect.center().y - label.size().y / 2.0), label, theme::text_dim());
+        ui.painter().circle_filled(pos2(lx - 8.0, rect.center().y), 3.0, sync_color(shown.sync()));
+        if resp.clicked() {
+            sources_open = !sources_open;
+            ui.ctx().data_mut(|d| d.insert_temp(open_id, sources_open));
+        }
+    }
+    if sources_open {
+        if n == 1 {
+            menu_caption(ui, "ONLY ONE SOURCE FOUND");
+        }
+        egui::ScrollArea::vertical().id_salt("np-lyrics-sources").max_height(220.0).show(ui, |ui| {
+            for p in &available {
+                if source_row(ui, p.name(), p.sync(), *p == shown) {
+                    pick = Some(*p);
+                    ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                }
+            }
+        });
     }
     menu_divider(ui);
     let tip = format!("Translation · {}", lang_name(&app.lyric_prefs.target));
@@ -870,6 +900,57 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
 fn menu_caption(ui: &mut Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     ui.painter().text(pos2(r.left() + 12.0, r.center().y + 2.0), egui::Align2::LEFT_CENTER, text, theme::semibold(11.0), theme::text_faint());
+}
+
+fn sleep_timer_menu(app: &mut App, ui: &mut Ui) {
+    let now = ui.input(|i| i.time);
+    let label = app.sleep_timer_label(now);
+    let active = app.sleep_timer.is_some();
+    let open_id = egui::Id::new("np-sleep-timer-open");
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let resp = named(resp, "Sleep timer").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
+        if h > 0.0 {
+            ui.painter().rect_filled(rect, 8.0, theme::glass(0.08 * h));
+        }
+        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, "Sleep timer", theme::regular(14.0), theme::text());
+        let chev = if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
+        widgets::icon_at(ui, pos2(rect.right() - 16.0, rect.center().y), chev, 14.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+        let tint = if active { app.accent_color() } else { theme::text_dim() };
+        let g = widgets::galley(ui, &label, theme::regular(12.5), tint, 110.0);
+        ui.painter().galley(pos2(rect.right() - 28.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, tint);
+        if resp.clicked() {
+            open = !open;
+            ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+        }
+    }
+    if !open {
+        return;
+    }
+    let choices: &[(&str, Option<super::SleepTimer>)] = &[
+        ("Off", None),
+        ("15 minutes", Some(super::SleepTimer::At { end_at: now + 15.0 * 60.0, base_vol: None })),
+        ("30 minutes", Some(super::SleepTimer::At { end_at: now + 30.0 * 60.0, base_vol: None })),
+        ("45 minutes", Some(super::SleepTimer::At { end_at: now + 45.0 * 60.0, base_vol: None })),
+        ("60 minutes", Some(super::SleepTimer::At { end_at: now + 60.0 * 60.0, base_vol: None })),
+        ("End of this song", Some(super::SleepTimer::EndOfSong)),
+    ];
+    for (title, val) in choices {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+        let resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        if h > 0.0 {
+            ui.painter().rect_filled(rect, 8.0, theme::glass(0.08 * h));
+        }
+        ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), egui::Align2::LEFT_CENTER, *title, theme::regular(13.0), theme::text());
+        if resp.clicked() {
+            app.set_sleep_timer(*val);
+            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+            app.toast(if val.is_some() { format!("Sleep timer: {title}") } else { "Sleep timer off".to_owned() });
+        }
+    }
 }
 
 fn menu_divider(ui: &mut Ui) {
@@ -1215,7 +1296,7 @@ fn switch_row(ui: &mut Ui, label: &str, on: &mut bool) {
     ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, label, theme::regular(14.0), theme::text());
     let t = theme::anim_bool(ui.ctx(), resp.id.with("t"), *on, 0.16);
     let track = Rect::from_center_size(pos2(rect.right() - 30.0, rect.center().y), vec2(36.0, 20.0));
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::SOLACE_ACCENT);
     ui.painter().rect_filled(track, 10.0, theme::lerp_color(theme::glass(0.16 + 0.06 * h), accent, t));
     let knob = pos2(egui::lerp(track.left() + 10.0..=track.right() - 10.0, t), track.center().y);
     ui.painter().circle_filled(knob, 8.0, Color32::WHITE);

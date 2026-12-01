@@ -13,7 +13,7 @@ use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 
 /// Application ID from the Discord Developer Portal. Its name is what Discord shows
 /// as "Listening to <name>" in the profile card.
-const CLIENT_ID: &str = "1521756469433991299";
+const CLIENT_ID: &str = "1577374634787999777";
 
 const RETRY: Duration = Duration::from_secs(15);
 
