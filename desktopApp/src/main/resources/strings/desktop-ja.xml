@@ -4,19 +4,19 @@
     <string name="d_about_artist">アーティストについて</string>
     <string name="d_account">アカウント</string>
     <string name="d_addon_url">アドオンの URL</string>
-    <string name="d_an_addon_server">アドオンサーバー。BitChord は通常の HTTP で問い合わせるだけで、そのコードは実行しません。 互換のあるモジュールインデックスも使え、同じものとして保存されます。</string>
+    <string name="d_an_addon_server">アドオンサーバー。Solace は通常の HTTP で問い合わせるだけで、そのコードは実行しません。 互換のあるモジュールインデックスも使え、同じものとして保存されます。</string>
     <string name="d_animated_canvas">アニメーションキャンバス</string>
     <string name="d_artists_songs_albums_playlists">アーティスト、曲、アルバム、プレイリスト</string>
     <string name="d_autoplay_wont_suggest_a_song_already_played_or_suggested">自動再生は、このセッションで再生済みまたは提案済みの曲を再び提案しません</string>
     <string name="d_available_offline">オフラインで利用可能</string>
     <string name="d_back_to_explore">見つけるに戻る</string>
-    <string name="d_bitchord_is_free_software_and_so_is_everything_it_is_bui">BitChord はフリーソフトウェアであり、その土台となっているものもすべて同様です。</string>
-    <string name="d_bitchord_youtube_music_session">BitChord — YouTube Music セッション</string>
+    <string name="d_bitchord_is_free_software_and_so_is_everything_it_is_bui">Solace はフリーソフトウェアであり、その土台となっているものもすべて同様です。</string>
+    <string name="d_bitchord_youtube_music_session">Solace — YouTube Music セッション</string>
     <string name="d_blur_unfocused_lyrics">フォーカス外の歌詞をぼかす</string>
     <string name="d_choose_something_to_play">再生するものを選んでください</string>
     <string name="d_close_player">プレーヤーを閉じる</string>
     <string name="d_close_up_next">次に再生を閉じる</string>
-    <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">ウィンドウを閉じても終了せず、BitChord はトレイに残ります</string>
+    <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">ウィンドウを閉じても終了せず、Solace はトレイに残ります</string>
     <string name="d_continue_playing">続きを再生</string>
     <string name="d_custom_module">カスタムモジュール</string>
     <string name="d_discord_rich_presence_last_fm_and_listenbrainz">Discord リッチプレゼンス、Last.fm、ListenBrainz</string>
@@ -26,7 +26,7 @@
     <string name="d_everything_you_save_and_play">保存したものと再生したもののすべて</string>
     <string name="d_find_anything_in_youtube_music">YouTube Music で何でも探せます</string>
     <string name="d_found_on_your_listenbrainz_profile_under_settings">ListenBrainz のプロフィールの「設定」にあります。</string>
-    <string name="d_google_signs_in_inside_a_browser">Google はブラウザ内でログインし、セッションを返します。ブラウザを選んでください すでにログイン済みのものを選ぶと、BitChord はそのセッションを使います。</string>
+    <string name="d_google_signs_in_inside_a_browser">Google はブラウザ内でログインし、セッションを返します。ブラウザを選んでください すでにログイン済みのものを選ぶと、Solace はそのセッションを使います。</string>
     <string name="d_keep_playing_when_closed">閉じても再生を続ける</string>
     <string name="d_keep_the_music_going_with_similar_songs">似た曲で音楽を続けます</string>
     <string name="d_keeps_the_spotlight_on_the_current_line">現在の行に注目を保ちます</string>
@@ -51,7 +51,7 @@
     <string name="d_paste_the_cookie_header_for_music_youtube_com">music.youtube.com の Cookie ヘッダーを貼り付けてください。</string>
     <string name="d_playback_speed">再生速度</string>
     <string name="d_playlists_on_this_computer">このコンピュータのプレイリスト</string>
-    <string name="d_quit_bitchord">BitChord を終了</string>
+    <string name="d_quit_bitchord">Solace を終了</string>
     <string name="d_recently_played_on_this_computer">このコンピュータで最近再生した曲</string>
     <string name="d_recents">最近</string>
     <string name="d_remove_from_playlist">プレイリストから削除</string>
@@ -60,7 +60,7 @@
     <string name="d_scroll_right">右にスクロール</string>
     <string name="d_search_your_music">自分の音楽を検索</string>
     <string name="d_shorten_long_gaps_rather_than_playing_them_out">長い無音をそのまま流さず短くします</string>
-    <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">BitChord を再生コントロール付きでシステムトレイに表示します</string>
+    <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">Solace を再生コントロール付きでシステムトレイに表示します</string>
     <string name="d_show_motion_artwork_when_it_is_available">利用できる場合はモーションアートワークを表示します</string>
     <string name="d_sign_in_to_last_fm">Last.fm にログイン</string>
     <string name="d_song">曲</string>
@@ -116,7 +116,7 @@
     <string name="d_audio_files_on_this_computer">このコンピュータ上のオーディオファイル</string>
     <string name="d_audio_output_subtitle">変更はすぐに反映されます。</string>
     <string name="d_bit_perfect">ビットパフェクト · 変換なし</string>
-    <string name="d_choose_the_browser_sign_in_button_below">下からブラウザを選び、別のブラウザウィンドウでログインを済ませてそのウィンドウを閉じると BitChord に戻ります。</string>
+    <string name="d_choose_the_browser_sign_in_button_below">下からブラウザを選び、別のブラウザウィンドウでログインを済ませてそのウィンドウを閉じると Solace に戻ります。</string>
     <string name="d_classic_lyrics">従来の歌詞表示</string>
     <string name="d_desktop_playback">デスクトップ再生</string>
     <string name="d_draws_the_words_small_and_heavy">歌詞を小さく太く描き、歌っている行から離れるほどぼかします</string>
@@ -162,17 +162,17 @@
     <string name="d_system_default">システム設定</string>
     <string name="d_tap_to_change">タップして変更</string>
     <string name="d_top_picks_for_you">あなたへのおすすめ</string>
-    <string name="d_track_info_hint">このトラックのみに適用されます。選んだソースにコピーがない場合、BitChord は通常の順番に戻ります。</string>
+    <string name="d_track_info_hint">このトラックのみに適用されます。選んだソースにコピーがない場合、Solace は通常の順番に戻ります。</string>
     <string name="d_track_information">トラック情報</string>
     <string name="d_about_track">この曲について</string>
     <string name="d_artist_signature_service">アーティスト署名サービス</string>
     <string name="d_all_playlists">すべてのプレイリスト</string>
     <string name="d_artist_signature_off">オフ：リンクを追加するまで何も取得しません。</string>
-    <string name="d_artist_signature_dialog">BitChord は指定したサービスに手書き署名を要求し、アーティストヘッダーの上に白で描画します。リンクは JSON で応答する必要があります。名前を入れる場所に {artist} を記載してください。省略した場合は名前が ?artist=…&amp;type=handwritten として追加されます。何も取得したくない場合は欄を空にしてください。</string>
+    <string name="d_artist_signature_dialog">Solace は指定したサービスに手書き署名を要求し、アーティストヘッダーの上に白で描画します。リンクは JSON で応答する必要があります。名前を入れる場所に {artist} を記載してください。省略した場合は名前が ?artist=…&amp;type=handwritten として追加されます。何も取得したくない場合は欄を空にしてください。</string>
     <string name="hidden_items">非表示の項目</string>
     <string name="spotify_canvas_needs_cookie">Spotify Canvas を使うには、Spotify の sp_dc クッキーを入力してください。</string>
     <string name="d_canvas_refused">Spotify がトークンを発行しなかったため、Canvas は他のソースを使用します。</string>
-    <string name="d_canvas_saved_untested">保存しました。次に Canvas が必要になったとき、BitChord は Spotify にトークンを要求します。</string>
+    <string name="d_canvas_saved_untested">保存しました。次に Canvas が必要になったとき、Solace は Spotify にトークンを要求します。</string>
     <string name="d_translate">翻訳</string>
     <string name="d_view_lyrics">歌詞を表示</string>
     <string name="d_view_queue">キューを表示</string>
@@ -212,7 +212,7 @@
     <string name="equalizer_dynamic">ダイナミック</string>
     <string name="equalizer_focused">フォーカス</string>
     <string name="equalizer_focused_footer">左にドラッグで温かい音、右で明るい音。下に下げると中域をくぼませ、上に上げると前に出します。フォーカスは狭い範囲に作用するので、動かした場所の周りへの影響が少なくなります。</string>
-    <string name="equalizer_footer">システムに届く前、BitChord の内部で音色を整えます。</string>
+    <string name="equalizer_footer">システムに届く前、Solace の内部で音色を整えます。</string>
     <string name="equalizer_manual">マニュアル</string>
     <string name="equalizer_reset">すべてのバンドをリセット</string>
     <string name="equalizer_tilt">チルト</string>

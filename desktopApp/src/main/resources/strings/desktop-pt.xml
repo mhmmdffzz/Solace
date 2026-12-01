@@ -4,19 +4,19 @@
     <string name="d_about_artist">Sobre o artista</string>
     <string name="d_account">Conta</string>
     <string name="d_addon_url">URL do addon</string>
-    <string name="d_an_addon_server">Um servidor de addons — o BitChord consulta-o por HTTP simples e não executa código dele. Um índice de módulos compatível também serve e é guardado como tal.</string>
+    <string name="d_an_addon_server">Um servidor de addons — o Solace consulta-o por HTTP simples e não executa código dele. Um índice de módulos compatível também serve e é guardado como tal.</string>
     <string name="d_animated_canvas">Canvas animado</string>
     <string name="d_artists_songs_albums_playlists">Artistas, músicas, álbuns, playlists</string>
     <string name="d_autoplay_wont_suggest_a_song_already_played_or_suggested">A reprodução automática não sugerirá uma música já tocada ou sugerida nesta sessão</string>
     <string name="d_available_offline">Disponível offline</string>
     <string name="d_back_to_explore">Voltar a Explorar</string>
-    <string name="d_bitchord_is_free_software_and_so_is_everything_it_is_bui">O BitChord é software livre, tal como tudo aquilo em que assenta.</string>
-    <string name="d_bitchord_youtube_music_session">BitChord — sessão do YouTube Music</string>
+    <string name="d_bitchord_is_free_software_and_so_is_everything_it_is_bui">O Solace é software livre, tal como tudo aquilo em que assenta.</string>
+    <string name="d_bitchord_youtube_music_session">Solace — sessão do YouTube Music</string>
     <string name="d_blur_unfocused_lyrics">Desfocar a letra fora de foco</string>
     <string name="d_choose_something_to_play">Escolhe algo para tocar</string>
     <string name="d_close_player">Fechar o reprodutor</string>
     <string name="d_close_up_next">Fechar A seguir</string>
-    <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">Fechar a janela deixa o BitChord na bandeja em vez de sair</string>
+    <string name="d_closing_the_window_leaves_bitchord_in_the_tray_instead_o">Fechar a janela deixa o Solace na bandeja em vez de sair</string>
     <string name="d_continue_playing">Continuar a ouvir</string>
     <string name="d_custom_module">Módulo personalizado</string>
     <string name="d_discord_rich_presence_last_fm_and_listenbrainz">Rich Presence do Discord, Last.fm e ListenBrainz</string>
@@ -26,7 +26,7 @@
     <string name="d_everything_you_save_and_play">Tudo o que guardas e ouves</string>
     <string name="d_find_anything_in_youtube_music">Encontra tudo no YouTube Music</string>
     <string name="d_found_on_your_listenbrainz_profile_under_settings">Está no teu perfil do ListenBrainz, em Definições.</string>
-    <string name="d_google_signs_in_inside_a_browser">A Google inicia sessão dentro de um navegador e devolve uma sessão. Escolhe um navegador onde já tenhas sessão iniciada e o BitChord usará essa sessão.</string>
+    <string name="d_google_signs_in_inside_a_browser">A Google inicia sessão dentro de um navegador e devolve uma sessão. Escolhe um navegador onde já tenhas sessão iniciada e o Solace usará essa sessão.</string>
     <string name="d_keep_playing_when_closed">Continuar a tocar ao fechar</string>
     <string name="d_keep_the_music_going_with_similar_songs">Mantém a música a tocar com faixas parecidas</string>
     <string name="d_keeps_the_spotlight_on_the_current_line">Mantém o destaque na linha atual</string>
@@ -51,7 +51,7 @@
     <string name="d_paste_the_cookie_header_for_music_youtube_com">Cola o cabeçalho Cookie de music.youtube.com.</string>
     <string name="d_playback_speed">Velocidade de reprodução</string>
     <string name="d_playlists_on_this_computer">Playlists neste computador</string>
-    <string name="d_quit_bitchord">Sair do BitChord</string>
+    <string name="d_quit_bitchord">Sair do Solace</string>
     <string name="d_recently_played_on_this_computer">Ouvido recentemente neste computador</string>
     <string name="d_recents">Recentes</string>
     <string name="d_remove_from_playlist">Remover da playlist</string>
@@ -60,7 +60,7 @@
     <string name="d_scroll_right">Deslocar para a direita</string>
     <string name="d_search_your_music">Pesquisa na tua música</string>
     <string name="d_shorten_long_gaps_rather_than_playing_them_out">Encurtar as pausas longas em vez de as tocar por inteiro</string>
-    <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">Mostrar o BitChord na bandeja do sistema, com controlos de reprodução</string>
+    <string name="d_show_bitchord_in_the_system_tray_with_playback_controls">Mostrar o Solace na bandeja do sistema, com controlos de reprodução</string>
     <string name="d_show_motion_artwork_when_it_is_available">Mostrar a capa animada quando estiver disponível</string>
     <string name="d_sign_in_to_last_fm">Iniciar sessão no Last.fm</string>
     <string name="d_song">MÚSICA</string>
@@ -116,7 +116,7 @@
     <string name="d_audio_files_on_this_computer">Ficheiros de áudio neste computador</string>
     <string name="d_audio_output_subtitle">As alterações têm efeito imediato.</string>
     <string name="d_bit_perfect">Bit-perfeito · sem conversão</string>
-    <string name="d_choose_the_browser_sign_in_button_below">Escolhe o navegador aqui em baixo, termina de iniciar sessão na janela separada do navegador e fecha-a para voltar ao BitChord.</string>
+    <string name="d_choose_the_browser_sign_in_button_below">Escolhe o navegador aqui em baixo, termina de iniciar sessão na janela separada do navegador e fecha-a para voltar ao Solace.</string>
     <string name="d_classic_lyrics">Letras clássicas</string>
     <string name="d_desktop_playback">Reprodução no computador</string>
     <string name="d_draws_the_words_small_and_heavy">Desenha as palavras pequenas e pesadas, desfocadas longe da linha cantada</string>
@@ -162,17 +162,17 @@
     <string name="d_system_default">Predefinição do sistema</string>
     <string name="d_tap_to_change">Toque para alterar</string>
     <string name="d_top_picks_for_you">Melhores seleções para você</string>
-    <string name="d_track_info_hint">Vale apenas para esta faixa. Se a fonte escolhida não tiver uma cópia dela, o BitChord volta à ordem habitual.</string>
+    <string name="d_track_info_hint">Vale apenas para esta faixa. Se a fonte escolhida não tiver uma cópia dela, o Solace volta à ordem habitual.</string>
     <string name="d_track_information">Informações da faixa</string>
     <string name="d_about_track">Sobre esta música</string>
     <string name="d_artist_signature_service">Serviço de assinatura do artista</string>
     <string name="d_all_playlists">Todas as playlists</string>
     <string name="d_artist_signature_off">Desativado. Nada é obtido até você adicionar seu próprio link.</string>
-    <string name="d_artist_signature_dialog">O BitChord pede uma assinatura manuscrita a um serviço à sua escolha e a desenha em branco sobre o cabeçalho do artista. O link deve responder com JSON. Coloque {artist} onde o nome deve aparecer, ou omita e o nome será acrescentado como ?artist=…&amp;type=handwritten. Limpe o campo para nada obter.</string>
+    <string name="d_artist_signature_dialog">O Solace pede uma assinatura manuscrita a um serviço à sua escolha e a desenha em branco sobre o cabeçalho do artista. O link deve responder com JSON. Coloque {artist} onde o nome deve aparecer, ou omita e o nome será acrescentado como ?artist=…&amp;type=handwritten. Limpe o campo para nada obter.</string>
     <string name="hidden_items">Itens ocultos</string>
     <string name="spotify_canvas_needs_cookie">Para usar o Spotify Canvas, forneça seu cookie sp_dc do Spotify.</string>
     <string name="d_canvas_refused">O Spotify não quis fornecer um token, então o Canvas usa suas outras fontes.</string>
-    <string name="d_canvas_saved_untested">Salvo. O BitChord pede um token ao Spotify na próxima vez que um canvas for necessário.</string>
+    <string name="d_canvas_saved_untested">Salvo. O Solace pede um token ao Spotify na próxima vez que um canvas for necessário.</string>
     <string name="d_translate">Traduzir</string>
     <string name="d_view_lyrics">Ver a letra</string>
     <string name="d_view_queue">Ver a fila</string>
@@ -212,7 +212,7 @@
     <string name="equalizer_dynamic">Dinâmico</string>
     <string name="equalizer_focused">Focado</string>
     <string name="equalizer_focused_footer">Arrasta para a esquerda para um som mais quente e para a direita para um mais brilhante; para baixo escava os médios, para cima traz-os para a frente. O Focado atua sobre faixas mais estreitas, por isso muda menos à volta do que move.</string>
-    <string name="equalizer_footer">Molda o som dentro do BitChord, antes de chegar ao sistema.</string>
+    <string name="equalizer_footer">Molda o som dentro do Solace, antes de chegar ao sistema.</string>
     <string name="equalizer_manual">Manual</string>
     <string name="equalizer_reset">Repor todas as bandas</string>
     <string name="equalizer_tilt">Inclinação</string>
