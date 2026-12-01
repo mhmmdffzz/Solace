@@ -1,0 +1,45 @@
+# Gradle & Build outputs
+.gradle/
+build/
+**/build/
+out/
+dist/
+installer/Output/
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration & secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+.env
+.env.*
+
+# Private browser auth / user runtime data (NEVER commit)
+Browser Sign In/
+runtime/
+*.exe
+*.msi
+*.dmg
+*.deb
+*.rpm
+*.dll
+*.so
+*.dylib
+desktopApp/src/main/resources/yt-dlp/
+
+# IDE & Editor files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.fleet/
+*.swp
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,234 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp into the packages, without the leading v (e.g. 1.9.36)"
+        required: true
+        default: "1.9.36"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows - Setup EXE, Portable ZIP
+    if: github.event_name == 'workflow_dispatch' || github.ref_name != 'v1.9.35'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Work out version
+        id: version
+        shell: bash
+        run: |
+          version="${{ inputs.version }}"
+          [ -n "$version" ] || version="${GITHUB_REF_NAME#v}"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Write local.properties
+        shell: bash
+        run: |
+          echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" > local.properties
+          echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}" >> local.properties
+
+      - name: Run unit tests
+        run: .\gradlew.bat :shared:jvmTest :sharedUi:jvmTest :desktopApp:test "-Pbitchord.version=${{ steps.version.outputs.value }}"
+
+      - name: Build Windows app image
+        run: .\gradlew.bat :desktopApp:createDistributable "-Pbitchord.version=${{ steps.version.outputs.value }}"
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build Windows installer (.exe) and portable (.zip)
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.value }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $repoUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q `
+            "/DAppVersion=$v" `
+            "/DAppExe=Solace.exe" `
+            "/DRepoUrl=$repoUrl" `
+            "/DOutputDir=..\dist" `
+            installer\solace.iss
+          if ($LASTEXITCODE) { exit 1 }
+
+          $stage = "build-portable\Solace"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item -Recurse -Force "desktopApp\build\compose\binaries\main\app\Solace\*" $stage
+          Copy-Item README.md, LICENSE $stage
+          7z a -tzip -mx=5 "dist\Solace-$v-windows-x64-portable.zip" "$stage\*" | Out-Null
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/*
+
+  linux:
+    name: Linux - AppImage, deb, rpm
+    if: github.event_name == 'workflow_dispatch' || github.ref_name != 'v1.9.35'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Work out version
+        id: version
+        run: |
+          version="${{ inputs.version }}"
+          [ -n "$version" ] || version="${GITHUB_REF_NAME#v}"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Write local.properties
+        run: |
+          echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" > local.properties
+          echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}" >> local.properties
+
+      - name: Packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm fakeroot binutils file
+          curl -sSL -o appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+
+      - run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew :shared:jvmTest :sharedUi:jvmTest :desktopApp:test -Pbitchord.version=${{ steps.version.outputs.value }}
+
+      - name: Build deb, rpm, and app image
+        run: |
+          ./gradlew :desktopApp:packageDeb :desktopApp:packageRpm :desktopApp:createDistributable \
+            -Pbitchord.version=${{ steps.version.outputs.value }}
+
+      - name: Collect Linux artifacts
+        run: |
+          v="${{ steps.version.outputs.value }}"
+          mkdir -p dist
+          cp desktopApp/build/compose/binaries/main/deb/*.deb "dist/Solace-$v-linux-amd64.deb"
+          cp desktopApp/build/compose/binaries/main/rpm/*.rpm "dist/Solace-$v-linux-x86_64.rpm"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: dist/*
+
+  macos:
+    name: macOS - dmg, pkg, zip (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch' || github.ref_name != 'v1.9.35'
+    strategy:
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+          - os: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Work out version
+        id: version
+        run: |
+          version="${{ inputs.version }}"
+          [ -n "$version" ] || version="${GITHUB_REF_NAME#v}"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Write local.properties
+        run: |
+          echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" > local.properties
+          echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}" >> local.properties
+
+      - run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew :shared:jvmTest :sharedUi:jvmTest :desktopApp:test -Pbitchord.version=${{ steps.version.outputs.value }}
+
+      - name: Build DMG, PKG, and app bundle
+        run: |
+          ./gradlew :desktopApp:packageDmg :desktopApp:packagePkg :desktopApp:createDistributable \
+            -Pbitchord.version=${{ steps.version.outputs.value }}
+
+      - name: Collect macOS artifacts
+        run: |
+          v="${{ steps.version.outputs.value }}"
+          arch="${{ matrix.arch }}"
+          mkdir -p dist
+          for f in desktopApp/build/compose/binaries/main/dmg/*.dmg; do
+            [ -f "$f" ] && cp "$f" "dist/Solace-$v-macos-$arch.dmg"
+          done
+          for f in desktopApp/build/compose/binaries/main/pkg/*.pkg; do
+            [ -f "$f" ] && cp "$f" "dist/Solace-$v-macos-$arch.pkg"
+          done
+          ditto -c -k --keepParent desktopApp/build/compose/binaries/main/app/Solace.app "dist/Solace-$v-macos-$arch.zip"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-artifacts
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'workflow_dispatch' || github.ref_name != 'v1.9.35'
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-artifacts"
+          merge-multiple: true
+          path: dist
+
+      - name: Publish or attach to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -lh dist
+          tag="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            tag="v${{ inputs.version }}"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* \
+              --title "Solace ${tag#v}" \
+              --generate-notes
+          fi
