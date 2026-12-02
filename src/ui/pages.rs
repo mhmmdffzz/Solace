@@ -1279,6 +1279,7 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
     settings_card(ui, |ui| network(app, ui));
     super::transfer::settings_section(app, ui);
     settings_shortcuts(app, ui);
+    settings_about(app, ui);
 }
 
 /// The box above Settings: what's typed in it leaves only the sections and rows that say
@@ -1701,41 +1702,54 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
         }
-        // Source order: the first enabled source with lyrics for a song is shown; the
-        // lyrics toolbar can pick another for that song.
-        setting_row(ui, "Lyrics sources", Some("Tried in this order. Switch one off to skip it; the toolbar under the lyrics picks a different one for a single song."), |_| {});
+        // Source order: collapsed into 1 row by default so Settings stays short and clean.
         let n = app.lyric_prefs.order.len();
-        let mut swap: Option<(usize, usize)> = None;
-        for i in 0..n {
-            let (p, on) = app.lyric_prefs.order[i];
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            let mut enabled = on;
-            if toggle(&mut row, &mut enabled, p.name()).changed() {
-                app.lyric_prefs.order[i].1 = enabled;
+        let enabled_count = app.lyric_prefs.order.iter().filter(|(_, on)| *on).count();
+        let open_id = egui::Id::new("settings-lyrics-sources-open");
+        let mut sources_open = ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+        let desc = format!("{enabled_count} of {n} sources enabled. Open to toggle providers or adjust priority order.");
+        setting_row(ui, "Lyrics sources", Some(&desc), |ui| {
+            let label = if sources_open { "Hide sources" } else { "Manage sources" };
+            let glyph = if sources_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
+            if pill(ui, label, Some(glyph), false).clicked() {
+                sources_open = !sources_open;
+                ui.ctx().data_mut(|d| d.insert_temp(open_id, sources_open));
             }
-            row.add_space(10.0);
-            let kind = match p.sync() {
-                crate::lyrics::SyncKind::Syllable => "syllable",
-                crate::lyrics::SyncKind::Word => "word",
-                crate::lyrics::SyncKind::Line => "line",
-                crate::lyrics::SyncKind::Unsynced => "plain",
-            };
-            row.label(egui::RichText::new(p.name()).font(theme::semibold(13.5)).color(if on { theme::text() } else { theme::text_dim() }));
-            row.label(egui::RichText::new(kind).font(theme::regular(12.0)).color(theme::text_dim()));
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(i + 1 < n, egui::Button::new("↓").min_size(vec2(28.0, 24.0))).on_hover_text("Lower").clicked() {
-                    swap = Some((i, i + 1));
+        });
+        if sources_open {
+            ui.add_space(4.0);
+            let mut swap: Option<(usize, usize)> = None;
+            for i in 0..n {
+                let (p, on) = app.lyric_prefs.order[i];
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+                let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                let mut enabled = on;
+                if toggle(&mut row, &mut enabled, p.name()).changed() {
+                    app.lyric_prefs.order[i].1 = enabled;
                 }
-                if ui.add_enabled(i > 0, egui::Button::new("↑").min_size(vec2(28.0, 24.0))).on_hover_text("Higher").clicked() {
-                    swap = Some((i, i - 1));
-                }
-            });
+                row.add_space(10.0);
+                let kind = match p.sync() {
+                    crate::lyrics::SyncKind::Syllable => "syllable",
+                    crate::lyrics::SyncKind::Word => "word",
+                    crate::lyrics::SyncKind::Line => "line",
+                    crate::lyrics::SyncKind::Unsynced => "plain",
+                };
+                row.label(egui::RichText::new(p.name()).font(theme::semibold(13.5)).color(if on { theme::text() } else { theme::text_dim() }));
+                row.label(egui::RichText::new(kind).font(theme::regular(12.0)).color(theme::text_dim()));
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("↓").min_size(vec2(28.0, 24.0))).on_hover_text("Lower").clicked() {
+                        swap = Some((i, i + 1));
+                    }
+                    if ui.add_enabled(i > 0, egui::Button::new("↑").min_size(vec2(28.0, 24.0))).on_hover_text("Higher").clicked() {
+                        swap = Some((i, i - 1));
+                    }
+                });
+            }
+            if let Some((a, b)) = swap {
+                app.lyric_prefs.order.swap(a, b);
+            }
+            ui.add_space(6.0);
         }
-        if let Some((a, b)) = swap {
-            app.lyric_prefs.order.swap(a, b);
-        }
-        ui.add_space(6.0);
     });
 }
 
@@ -1743,7 +1757,7 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
 fn settings_artists(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Artist pages", None);
     settings_card(ui, |ui| {
-        setting_row(ui, "Signature service", Some("A link to your own signature API. Artists get their handwritten signature, with “Signed by …” above it — beside About when Apple also letters them a wordmark; without a signature, their name is set in type."), |_| {});
+        setting_row(ui, "Signature service", Some("A link to your own signature API. Artists get their handwritten signature, with \"Signed by ...\" above it - beside About when Apple also letters them a wordmark; without a signature, their name is set in type."), |_| {});
         divider(ui);
         ui.add_space(12.0);
         if super::text_field(ui, "Link", &mut app.signature_api, false, "https://your-signature-service.example").changed() {
@@ -1791,16 +1805,25 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             .iter()
             .find(|(k, _)| *k == app.accent_mode)
             .map_or("Song color", |(_, l)| *l);
+        let swatch_for = |key: &str| -> Color32 {
+            match key {
+                "song" => app.accent,
+                "system" => theme::system_accent().unwrap_or(app.accent),
+                "theme" | "" => app.look().accent(app.accent),
+                hex => crate::preset::hex(hex).unwrap_or(app.accent),
+            }
+        };
+        let active_swatch = app.accent_color();
         let mut accent_pick: Option<String> = None;
         setting_row(ui, "Accent color", Some("Choose your accent independently from your theme: follow the playing song's cover art, the theme's default, system accent, or a calm static colour."), |ui| {
-            let btn = dropdown_button(ui, current_accent, 200.0, "Accent color");
+            let btn = accent_dropdown_button(ui, current_accent, active_swatch, 200.0, "Accent color");
             egui::Popup::menu(&btn).show(|ui| {
-                ui.set_width(200.0);
+                ui.set_width(210.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 ui.add_space(4.0);
                 for (key, label) in theme::ACCENT_CHOICES {
                     let on = app.accent_mode == *key || (app.accent_mode.is_empty() && *key == "song");
-                    if option_row(ui, label, on).clicked() {
+                    if accent_option_row(ui, label, swatch_for(key), on).clicked() {
                         accent_pick = Some((*key).to_owned());
                         ui.close();
                     }
@@ -2123,6 +2146,52 @@ fn settings_shortcuts(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Settings › About: version, manual update check, and release notes.
+fn settings_about(app: &mut App, ui: &mut Ui) {
+    use crate::update::State;
+    let current = crate::update::current_version();
+    section_label(ui, "About", Some(&format!("v{current}")));
+    settings_card(ui, |ui| {
+        let state = app.updater.as_ref().map_or(State::Idle, |u| u.state());
+        let (desc, ready_ver) = match &state {
+            State::Idle => ("Checks mhmmdffzz/Solace automatically for new releases.".to_owned(), None),
+            State::Checking => ("Checking GitHub releases...".to_owned(), None),
+            State::UpToDate => (format!("Solace v{current} is up to date."), None),
+            State::Downloading { version, percent } => (format!("Downloading Solace v{version} ({percent}%)..."), None),
+            State::Ready { version, .. } => (format!("Solace v{version} is ready to install."), Some(version.clone())),
+            State::Failed(err) => (format!("Update check failed: {err}"), None),
+        };
+        let mut check_now = false;
+        let mut restart_now = false;
+        let mut open_notes = false;
+        setting_row(ui, &format!("Solace v{current}"), Some(&desc), |ui| {
+            if ready_ver.is_some() {
+                restart_now = pill(ui, "Restart to update", Some(icon::SPARKLES), true).clicked();
+            } else if matches!(state, State::Checking | State::Downloading { .. }) {
+                ui.spinner();
+            } else {
+                check_now = pill(ui, "Check for updates", None, false).clicked();
+            }
+        });
+        divider(ui);
+        setting_row(ui, "What's new", Some("Read the release notes for this version."), |ui| {
+            open_notes = pill(ui, "See notes", None, false).clicked();
+        });
+        if check_now {
+            if let Some(u) = &app.updater {
+                app.update_announced = false;
+                u.check();
+            }
+        }
+        if restart_now {
+            app.restart_to_update(ui.ctx());
+        }
+        if open_notes {
+            app.notes_dialog = Some(super::notes::NotesDialog { version: current, ready: false });
+        }
+    });
+}
+
 /// Settings › Network: the proxy everything goes through, a connection test, and a
 /// restart when the setting changed.
 fn network(app: &mut App, ui: &mut Ui) {
@@ -2333,6 +2402,39 @@ fn output_device_picker(app: &mut App, ui: &mut Ui) {
         app.audio.send(crate::audio::AudioCmd::SetDevice(pick.as_ref().map(|(id, _)| id.clone())));
         app.output_device = pick;
     }
+}
+
+/// A dropdown's closed state with a leading colour dot for Accent color.
+fn accent_dropdown_button(ui: &mut Ui, value: &str, swatch: Color32, width: f32, name: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
+    ui.painter().rect_filled(rect, 10.0, theme::glass(0.08 + 0.05 * h));
+    ui.painter().circle_filled(pos2(rect.left() + 18.0, rect.center().y), 5.0, swatch);
+    ui.painter().circle_stroke(pos2(rect.left() + 18.0, rect.center().y), 5.0, egui::Stroke::new(1.0, theme::glass(0.25)));
+    widgets::text_at(ui, pos2(rect.left() + 32.0, rect.center().y - 9.0), value, theme::regular(14.0), theme::text(), rect.width() - 62.0);
+    let glyph = if open { theme::icon::CHEVRON_UP } else { theme::icon::CHEVRON_DOWN };
+    widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), glyph, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+    resp
+}
+
+/// A dropdown option with a leading colour preview dot.
+fn accent_option_row(ui: &mut Ui, label: &str, swatch: Color32, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let resp = widgets::named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    if h > 0.0 || selected {
+        ui.painter().rect_filled(rect, 8.0, theme::glass(0.05 * selected as u8 as f32 + 0.08 * h));
+    }
+    ui.painter().circle_filled(pos2(rect.left() + 18.0, rect.center().y), 5.0, swatch);
+    ui.painter().circle_stroke(pos2(rect.left() + 18.0, rect.center().y), 5.0, egui::Stroke::new(1.0, theme::glass(0.25)));
+    let font = if selected { theme::semibold(14.0) } else { theme::regular(14.0) };
+    widgets::text_at(ui, pos2(rect.left() + 32.0, rect.center().y - 9.0), label, font, theme::text(), rect.width() - 62.0);
+    if selected {
+        widgets::icon_at(ui, pos2(rect.right() - 16.0, rect.center().y), theme::icon::CHECK, 15.0, theme::text());
+    }
+    resp
 }
 
 /// A dropdown's closed state: the chosen value and a chevron on a glass pill.

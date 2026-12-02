@@ -100,7 +100,12 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
             },
         );
     } else if mode == BgMode::Solid {
-        // Plain colour: nothing over it.
+        // Subtle ambient accent glow across the top of solid dark themes (Apple Music, Solace Midnight).
+        if !light {
+            let glow_h = (screen.height() * 0.36).clamp(160.0, 340.0);
+            let band = Rect::from_min_size(screen.min, vec2(screen.width(), glow_h));
+            vgradient(&painter, band, theme::with_alpha(app.accent_color(), 0.14), look.solid());
+        }
     } else {
         vgradient(&painter, screen, theme::with_alpha(app.accent_color(), 0.18 * dim / 0.5), look.solid());
     }
@@ -136,8 +141,11 @@ fn nav_bg(ui: &Ui, look: NavLook, rect: Rect, h: f32, s: f32) -> Color32 {
     let icon_fg = theme::lerp_color(theme::text_dim(), theme::text(), (h + s).min(1.0));
     match look.style {
         NavStyle::Pill => {
-            ui.painter().rect_filled(rect, nav_r, theme::glass(0.05 * h + 0.10 * s));
-            icon_fg
+            ui.painter().rect_filled(rect, nav_r, theme::glass(0.05 * h + 0.06 * s));
+            if s > 0.001 {
+                ui.painter().rect_filled(rect, nav_r, theme::with_alpha(accent, 0.14 * s));
+            }
+            theme::lerp_color(icon_fg, accent, s)
         }
         NavStyle::Accent => {
             ui.painter().rect_filled(rect, nav_r, theme::glass(0.05 * h));
@@ -176,6 +184,29 @@ fn history_button(ui: &mut Ui, at: Pos2, glyph: char, name: &str) -> bool {
     resp.clicked()
 }
 
+/// Minimal Apple Music-style sidebar panel icon (`sidebar.left`) at `at`.
+fn sidebar_toggle_button(ui: &mut Ui, at: Pos2, collapsed: bool) -> bool {
+    let tip = if collapsed { "Expand sidebar (Ctrl+B)" } else { "Collapse sidebar (Ctrl+B)" };
+    let rect = Rect::from_center_size(at, Vec2::splat(22.0));
+    let resp = named(ui.interact(rect, ui.id().with("sidebar-toggle"), Sense::click()), tip)
+        .on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    if h > 0.0 {
+        ui.painter().circle_filled(rect.center(), 11.0, theme::glass(0.10 * h));
+    }
+    let col = theme::lerp_color(theme::text_dim(), theme::text(), h);
+    let box_r = Rect::from_center_size(rect.center(), vec2(14.0, 11.0));
+    ui.painter().rect_stroke(box_r, 2.5, egui::Stroke::new(1.3, col), egui::StrokeKind::Inside);
+    let div_x = box_r.left() + 4.8;
+    ui.painter().line_segment([pos2(div_x, box_r.top() + 1.0), pos2(div_x, box_r.bottom() - 1.0)], egui::Stroke::new(1.2, col));
+    if !collapsed {
+        let fill = Rect::from_min_max(pos2(box_r.left() + 1.4, box_r.top() + 1.4), pos2(div_x - 0.5, box_r.bottom() - 1.4));
+        ui.painter().rect_filled(fill, 1.0, theme::with_alpha(col, 0.35));
+    }
+    resp.clicked()
+}
+
 /// One layout for both states, so collapsing animates: the panel narrows while icons
 /// and covers keep their column (24 pt from the left) and the labels fade and clip.
 pub fn sidebar(app: &mut App, ui: &mut Ui) {
@@ -187,11 +218,11 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     // Content width when expanded: text keeps its truncation while the panel narrows.
     let full_w = ui.available_width() + (SIDEBAR_W - RAIL_W) * t;
 
-    // The logo keeps the icon column at the very top in both states. The history pair
-    // rides its line at the right while expanded, and slides onto its own line under
-    // the logo as the rail narrows — the rail is too tight to carry all three across.
+    // The logo keeps the icon column at the very top in both states. The sidebar toggle
+    // and history pair ride its line on the right while expanded, and slide neatly under
+    // the logo as the rail narrows.
     {
-        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0 + 30.0 * t), Sense::hover());
+        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0 + 56.0 * t), Sense::hover());
         let logo = Rect::from_min_size(hr.min + vec2(8.0, 0.0), vec2(32.0, 32.0));
         // Full strength in both states: `a` is the label fade, and the rail has no labels to
         // fade — tinting the mark by it left the collapsed sidebar with no logo at all.
@@ -199,10 +230,16 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         if a > 0.0 {
             ui.painter().text(pos2(logo.right() + 8.0, logo.center().y), Align2::LEFT_CENTER, "Solace", theme::semibold(15.5), theme::with_alpha(theme::text(), a));
         }
-        let resp = named(ui.interact(logo, ui.id().with("sidebar-home"), Sense::click()), "Home");
-        let resp = if collapsed { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
-        if resp.clicked() && !collapsed {
+        let resp = named(ui.interact(logo, ui.id().with("sidebar-home"), Sense::click()), "Home")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
             app.actions.push(Action::Go(Page::Home));
+        }
+        // Apple Music-style sidebar collapse icon: left of `< >` when expanded, centered below them when collapsed.
+        let sx = (hr.right() - 62.0) + (hr.left() + ICON_X - (hr.right() - 62.0)) * t;
+        let sy = hr.top() + 16.0 + 57.0 * t;
+        if sidebar_toggle_button(ui, pos2(sx, sy), collapsed) {
+            app.sidebar_collapsed = !app.sidebar_collapsed;
         }
         // Expanded the pair sits flush right on the logo's line; on the rail it slides
         // to the icon column and down onto its own line below the logo.

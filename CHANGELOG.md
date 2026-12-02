@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.3
+
+### Highlights
+- **Accent Color Polish**: Now Playing seek bar, active sidebar navigation items, and subtle top ambient glow on solid dark themes (*Apple Music*, *Solace Midnight*) now follow your chosen `Accent color`, plus colour preview dots inside the Accent color dropdown.
+- **Quick Sidebar Collapse (Apple Music Style)**: added a single minimal sidebar toggle icon at the top of the sidebar (and `Ctrl+B` shortcut) to shrink/expand between icon rail and full view in one click.
+- **Compact Lyrics Sources in Settings**: collapsed the 16-item *Lyrics sources* list under Settings -> Lyrics behind a *Manage sources* button so Settings scrolls cleanly.
+- **Now Playing Enhancements**: added a 1-row *Listen together* shortcut inside the `⋯` menu and a subtle top-left *Sleep timer* countdown pill (only visible while a timer is active).
+- **System Tray Media Controls**: right-clicking the Solace tray icon now includes **Play / Pause**, **Next**, and **Previous** alongside *Show Solace* and *Quit*.
+- **Settings About & Updates Card**: added an *About* section at the bottom of Settings with version info, manual **Check for updates**, and **What's new** notes viewer.
+
 ## v2.0.2
 
 ### Highlights

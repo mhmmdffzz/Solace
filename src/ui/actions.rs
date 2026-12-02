@@ -242,6 +242,10 @@ impl App {
                     self.play_current_at(at, false);
                 }
             }
+            Action::OpenJam => {
+                self.go(Page::Settings);
+                self.jam_open = true;
+            }
         }
     }
 
@@ -293,6 +297,7 @@ impl App {
                     }
                 }
                 keys::Cmd::MiniPlayer => self.actions.push(Action::Mini(!self.mini.target())),
+                keys::Cmd::Sidebar if !strip => self.sidebar_collapsed = !self.sidebar_collapsed,
                 // Held here but nowhere to go: the mini player has no pages, and a song
                 // with nothing playing has no lyrics or queue to show.
                 _ => {}

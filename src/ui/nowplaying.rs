@@ -142,6 +142,22 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
             app.set_fullscreen(ui.ctx(), false);
         }
     }
+    // Subtle sleep timer countdown beside the close chevron (completely hidden when Off).
+    if app.sleep_timer.is_some() {
+        hui.add_space(8.0);
+        let text = format!("Sleep {}", app.sleep_timer_label(now));
+        let col = theme::with_alpha(app.accent_color(), 0.88);
+        let g = widgets::galley(&hui, &text, theme::semibold(12.0), col, 160.0);
+        let (rect, resp) = hui.allocate_exact_size(vec2(g.size().x + 16.0, 24.0), Sense::click());
+        let resp = named(resp, "Sleep timer").on_hover_text("Click to turn off sleep timer").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        hui.painter().rect_filled(rect, 12.0, theme::glass(0.08 + 0.08 * h));
+        hui.painter().galley(rect.center() - g.size() / 2.0, g, col);
+        if resp.clicked() {
+            app.set_sleep_timer(None);
+            app.toast("Sleep timer off");
+        }
+    }
     hui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0));
         // Its actions (like, download, share…) are for what's heard: a song version
@@ -465,7 +481,8 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     }
     let frac = if total > 0.0 { (pos / total).clamp(0.0, 1.0) } else { 0.0 };
     if frac > 0.0 {
-        let fill = theme::lerp_color(Color32::from_white_alpha(163), Color32::from_white_alpha(240), focus);
+        let accent = app.accent_color();
+        let fill = theme::lerp_color(theme::with_alpha(accent, 0.90), theme::lerp_color(accent, Color32::WHITE, 0.22), focus);
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, thick)), thick / 2.0, fill);
     }
     let at = |p: egui::Pos2| (((p.x - x0) / w.max(1.0)).clamp(0.0, 1.0) * total).max(0.0);
@@ -812,6 +829,29 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
             app.actions.push(Action::Radio(track.clone()));
         }
         sleep_timer_menu(app, ui);
+        {
+            let in_party = app.jam.active();
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+            let resp = named(resp, "Listen together").on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+            if h > 0.0 {
+                ui.painter().rect_filled(rect, 8.0, theme::glass(0.08 * h));
+            }
+            ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, "Listen together", theme::regular(14.0), theme::text());
+            let icon_col = if in_party { app.accent_color() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+            widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), icon::USERS, 16.0, icon_col);
+            if in_party {
+                let g = widgets::galley(ui, "In party", theme::semibold(12.0), app.accent_color(), 90.0);
+                ui.painter().galley(pos2(rect.right() - 36.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, app.accent_color());
+            }
+            if resp.clicked() {
+                if app.fullscreen {
+                    app.set_fullscreen(ui.ctx(), false);
+                }
+                app.actions.push(Action::OpenJam);
+                ui.close();
+            }
+        }
         // Quality toggle at the bottom: revert when hi-res is playing, upgrade when not.
         let hires_playing = app.audio_info.as_ref().is_some_and(|(_, i)| i.lossless() || i.atmos);
         if hires_playing || !app.hires_sources.is_empty() {

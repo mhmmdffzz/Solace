@@ -209,14 +209,21 @@ impl App {
         if self.tray.is_none() {
             return;
         }
-        // The first click decides; the icon goes away with it.
-        match crate::tray::take().into_iter().next() {
-            Some(crate::tray::Cmd::Show) => self.show_window(ctx),
-            Some(crate::tray::Cmd::Quit) => {
-                self.tray = None;
-                self.quit(ctx);
+        for cmd in crate::tray::take() {
+            match cmd {
+                crate::tray::Cmd::PlayPause => self.toggle(),
+                crate::tray::Cmd::Next => self.next(),
+                crate::tray::Cmd::Previous => self.prev(),
+                crate::tray::Cmd::Show => {
+                    self.show_window(ctx);
+                    break;
+                }
+                crate::tray::Cmd::Quit => {
+                    self.tray = None;
+                    self.quit(ctx);
+                    break;
+                }
             }
-            None => {}
         }
     }
 

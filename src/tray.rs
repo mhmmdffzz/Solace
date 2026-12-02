@@ -11,11 +11,14 @@
 
 use std::sync::{Mutex, Once};
 
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
+    PlayPause,
+    Next,
+    Previous,
     Show,
     Quit,
 }
@@ -40,6 +43,9 @@ impl Tray {
                 }
             }));
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| match e.id.as_ref() {
+                "play_pause" => push(Cmd::PlayPause, &wake),
+                "next" => push(Cmd::Next, &wake),
+                "previous" => push(Cmd::Previous, &wake),
                 "show" => push(Cmd::Show, &wake),
                 "quit" => push(Cmd::Quit, &wake),
                 _ => {}
@@ -66,6 +72,10 @@ impl Drop for Tray {
 
 fn build(png: image::RgbaImage) -> anyhow::Result<TrayIcon> {
     let menu = Menu::with_items(&[
+        &MenuItem::with_id("play_pause", "Play / Pause", true, None),
+        &MenuItem::with_id("next", "Next", true, None),
+        &MenuItem::with_id("previous", "Previous", true, None),
+        &PredefinedMenuItem::separator(),
         &MenuItem::with_id("show", "Show Solace", true, None),
         &MenuItem::with_id("quit", "Quit", true, None),
     ])?;

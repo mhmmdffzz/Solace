@@ -1,4 +1,4 @@
-; Inno Setup script for Solace (Uncontinued).
+; Inno Setup script for Solace.
 ; Build: cargo build --release, then
 ;   iscc installer\solace.iss
 ; Output: installer\Output\solace-uncontinued-setup-<version>.exe
@@ -6,7 +6,7 @@
 ;   iscc /DArm64 installer\solace.iss  ->  solace-uncontinued-setup-<version>-arm64.exe
 
 #define AppName "Solace"
-#define AppVersion "2.0.2"
+#define AppVersion "2.0.3"
 #define AppExe "Solace.exe"
 #ifdef Arm64
   #define Arch "arm64"

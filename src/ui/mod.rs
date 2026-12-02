@@ -131,6 +131,8 @@ pub enum Action {
     UpgradeQuality,
     /// A song chosen on the search page as the Spotify transfer's match.
     TransferPick(Track),
+    /// Jump straight into Settings -> Listen together (e.g. from Now Playing menu).
+    OpenJam,
 }
 
 enum Dialog {
