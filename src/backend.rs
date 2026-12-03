@@ -83,6 +83,9 @@ pub enum Req {
     Play { video_id: String, generation: u64, at: std::time::Duration, report: bool, song_of: Option<Track>, song: Option<Track>, track: Option<Track> },
     /// Resolve and download a track ahead of time so skipping to it is instant.
     Prefetch { video_id: String, song_of: Option<Track>, track: Option<Track> },
+    /// Pre-lookup album song versions for the next few upcoming music videos so rapid
+    /// skipping never stalls on a 2.5 s song-version lookup.
+    WarmSongs(Vec<Track>),
     Like { video_id: String, like: bool },
     /// Several likes (or unlikes) one after another, for a selection.
     LikeMany { video_ids: Vec<String>, like: bool },
@@ -134,6 +137,7 @@ impl Req {
             Req::PlayCollection { .. } => "Playback",
             Req::Play { .. } => "Playback",
             Req::Prefetch { .. } => "Prefetch",
+            Req::WarmSongs(_) => "Warming upcoming songs",
             Req::Like { .. } | Req::LikeMany { .. } => "Like",
             Req::Dislike(_) => "Dislike",
             Req::CreatePlaylist { .. } => "Create playlist",
@@ -151,7 +155,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::CheckHiResSource { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::CheckHiResSource { .. } | Req::Prefetch { .. } | Req::WarmSongs(_) | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. })
     }
 }
 
@@ -509,6 +513,10 @@ pub struct Backend {
     /// video and whether the account has Premium (which gets YouTube's own pairs). One
     /// cell each, so a prefetch and the play of the same video share a lookup.
     songs: Arc<std::sync::Mutex<std::collections::HashMap<String, SongCell>>>,
+    /// Persistent `video_id + premium -> song` cache loaded in the background from disk.
+    disk_songs: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<Track>>>>,
+    /// Short in-session cache of resolved YouTube stream URLs for instant Next/Previous.
+    resolved_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Source, ResolvedStream)>>>,
 }
 
 impl Backend {
@@ -535,9 +543,53 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), hires: Default::default(), atmos: Default::default(), disable_direct: Default::default(), reverted: Default::default(), songs: Default::default() };
+        let disk_songs: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<Track>>>> = Default::default();
+        {
+            let path = data_dir.join("song-cache").join("pairs.json");
+            let slot = disk_songs.clone();
+            std::thread::spawn(move || {
+                if let Ok(raw) = std::fs::read(&path)
+                    && let Ok(map) = serde_json::from_slice::<std::collections::HashMap<String, Option<Track>>>(&raw)
+                {
+                    let mut guard = slot.lock().unwrap();
+                    for (k, v) in map {
+                        guard.entry(k).or_insert(v);
+                    }
+                }
+            });
+        }
+        let backend = Self {
+            rt: Arc::new(rt),
+            api,
+            tx,
+            audio,
+            wake,
+            prefetched: Default::default(),
+            current: Default::default(),
+            data_dir,
+            lyrics,
+            translate,
+            jsc,
+            premium: Arc::new(tokio::sync::Mutex::new(Err(None))),
+            hq: Default::default(),
+            hires: Default::default(),
+            atmos: Default::default(),
+            disable_direct: Default::default(),
+            reverted: Default::default(),
+            songs: Default::default(),
+            disk_songs,
+            resolved_cache: Default::default(),
+        };
         backend.keep_signed_in();
         Ok(backend)
+    }
+
+    /// Clear in-memory lyrics, resolved stream URL, and song-pair caches (paired with Settings -> Clear cache).
+    pub fn clear_caches(&self) {
+        self.lyrics.clear_memory_cache();
+        self.resolved_cache.lock().unwrap().clear();
+        self.disk_songs.lock().unwrap().clear();
+        self.songs.lock().unwrap().clear();
     }
 
     /// Refresh the session's cookies every few minutes, as an open YouTube tab does:
@@ -811,7 +863,7 @@ impl Backend {
                     // song itself. The lookup is shared with its play's (one per video).
                     let song = self.song_version(&seed, song_of.as_ref(), PREFETCH_SONG_WAIT).await;
                     let from = song.as_ref().map_or(&seed, |s| &s.id);
-                    let mut tracks = ytm::radio(api, from, false, 50).await?;
+                    let mut tracks = ytm::radio(api, from, me, 50).await?;
                     // The radio starts with its seed, which is playing already.
                     tracks.retain(|t| t.id != *from);
                     Resp::Radio { seed, tracks }
@@ -835,6 +887,12 @@ impl Backend {
                 },
                 Req::Prefetch { video_id, song_of, track } => {
                     self.prefetch(video_id, song_of, track).await?;
+                    return Ok(None);
+                }
+                Req::WarmSongs(tracks) => {
+                    for t in tracks.into_iter().take(3) {
+                        let _ = self.song_version(&t.id, Some(&t), PREFETCH_SONG_WAIT).await;
+                    }
                     return Ok(None);
                 }
                 Req::Like { video_id, like } => {
@@ -1001,10 +1059,11 @@ impl Backend {
         let song = self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await;
         let meta = song.clone().or_else(|| song_of.clone()).or_else(|| track);
         let video_id = song.map_or(video_id, |s| s.id);
-        // Let the playing song finish downloading first: it gets the whole bandwidth.
+        // Wait only until the playing song has buffered its initial head blocks so
+        // rapid Next skips are instant without starving the active track's start.
         let playing = self.current.lock().unwrap().as_ref().map(|(_, s)| s.clone());
         if let Some(s) = playing {
-            s.finished().await;
+            s.head_ready().await;
         }
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation
             || self.prefetched.lock().unwrap().as_ref().is_some_and(|(id, _)| *id == video_id)
@@ -1298,9 +1357,12 @@ impl Backend {
         if !premium && (video.duration.is_none() || video.artists.is_empty()) {
             return None;
         }
+        let key = format!("{listed} {premium}");
+        if let Some(found) = self.disk_songs.lock().unwrap().get(&key).cloned() {
+            return found;
+        }
         let cell = {
             let mut songs = self.songs.lock().unwrap();
-            let key = format!("{listed} {premium}");
             match songs.get(&key) {
                 Some(cell) => cell.clone(),
                 None => {
@@ -1308,7 +1370,7 @@ impl Backend {
                         // Keeps the lookups still running.
                         songs.retain(|_, c| !c.initialized());
                     }
-                    songs.entry(key).or_default().clone()
+                    songs.entry(key.clone()).or_default().clone()
                 }
             }
         };
@@ -1322,6 +1384,7 @@ impl Backend {
                     Some(s) => log::info!("song version of {} \"{}\": {} \"{}\"", video.id, video.title, s.id, s.title),
                     None => log::info!("song version of {} \"{}\": none found", video.id, video.title),
                 }
+                this.persist_song_pair(key.clone(), found.clone());
                 anyhow::Ok(found)
             })
             .await
@@ -1355,6 +1418,28 @@ impl Backend {
         ytm::searched_song(&self.api, video).await
     }
 
+    fn persist_song_pair(&self, key: String, found: Option<Track>) {
+        let snapshot = {
+            let mut map = self.disk_songs.lock().unwrap();
+            if map.len() >= 500 && !map.contains_key(&key) {
+                if let Some(first) = map.keys().next().cloned() {
+                    map.remove(&first);
+                }
+            }
+            map.insert(key, found);
+            map.clone()
+        };
+        let dir = self.data_dir.join("song-cache");
+        let path = dir.join("pairs.json");
+        tokio::task::spawn_blocking(move || {
+            if std::fs::create_dir_all(&dir).is_ok()
+                && let Ok(bytes) = serde_json::to_vec(&snapshot)
+            {
+                let _ = std::fs::write(&path, bytes);
+            }
+        });
+    }
+
     async fn open_stream(&self, video_id: &str, prefetch: bool, track: Option<&Track>) -> anyhow::Result<Arc<Shared>> {
         let id = video_id.to_owned();
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id)).await? {
@@ -1384,6 +1469,8 @@ impl Backend {
             let (this, id, track) = (this.clone(), id.clone(), track.clone());
             let format = format.clone();
             Box::pin(async move {
+                let prefix = format!("{id}:");
+                this.resolved_cache.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
                 let s = this.resolve_from(source, &id, format.clone(), track.as_ref()).await?;
                 // The buffer is laid out for the format it started with.
                 anyhow::ensure!(s.format == format, "the stream changed format");
@@ -1448,6 +1535,31 @@ impl Backend {
         // install, a new player version: ~5 s or more), play standard quality at once.
         // Without Premium it's never prepared, and standard quality is all there is.
         let solver_ready = self.jsc.ready();
+        let opus = if best { stream::Format::Aac } else { stream::Format::Opus };
+        let cache_key = format!("{video_id}:{hq}:{solver_ready}:{}", opus == stream::Format::Opus);
+        if !best {
+            const RESOLVED_TTL: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+            let cached = {
+                let mut map = self.resolved_cache.lock().unwrap();
+                map.retain(|_, (at, _, _)| at.elapsed() < RESOLVED_TTL);
+                map.get(&cache_key).map(|(_, src, s)| (*src, s.clone()))
+            };
+            if let Some((source, s)) = cached {
+                log::debug!("{video_id}: using cached stream URL ({source:?})");
+                return Ok((source, s));
+            }
+        }
+        let remember = |source: Source, s: &ResolvedStream| {
+            if !best && s.data.is_none() {
+                let mut map = self.resolved_cache.lock().unwrap();
+                if map.len() >= 32
+                    && let Some(oldest) = map.iter().min_by_key(|(_, (at, _, _))| *at).map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest);
+                }
+                map.insert(cache_key.clone(), (std::time::Instant::now(), source, s.clone()));
+            }
+        };
         if hq && !solver_ready && self.api.account().is_some() && !self.known_not_premium() {
             log::info!("{video_id}: solver not ready yet, standard quality for now");
             self.warm_signed_in();
@@ -1458,14 +1570,19 @@ impl Backend {
             && self.is_premium(&session).await
         {
             match self.resolve_from(Source::WebMusic, video_id, stream::Format::Aac, None).await {
-                Ok(s) => return Ok((Source::WebMusic, s)),
+                Ok(s) => {
+                    remember(Source::WebMusic, &s);
+                    return Ok((Source::WebMusic, s));
+                }
                 // Not fatal: the usual 128 kbps stream still plays.
                 Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
             }
         }
-        let opus = if best { stream::Format::Aac } else { stream::Format::Opus };
         match self.resolve_from(Source::VisionOs, video_id, opus, None).await {
-            Ok(s) => Ok((Source::VisionOs, s)),
+            Ok(s) => {
+                remember(Source::VisionOs, &s);
+                Ok((Source::VisionOs, s))
+            }
             // Age-restricted or Premium-only: only signed-in web players get it.
             Err(e) if needs_account(&e) => {
                 log::info!("{video_id} needs a signed-in player ({e:#})");
@@ -1865,6 +1982,7 @@ enum Source {
     HiRes,
 }
 
+#[derive(Clone)]
 struct ResolvedStream {
     url: String,
     size: u64,

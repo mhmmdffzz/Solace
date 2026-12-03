@@ -261,7 +261,8 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
 /// sidebar, player bar) share one download.
 fn fetch_px(px: u32) -> u32 {
     const STEPS: [u32; 9] = [60, 120, 180, 240, 360, 544, 720, 960, 1200];
-    STEPS.into_iter().find(|&s| s >= px).unwrap_or(1200)
+    let cap = if theme::low_spec() { 544 } else { 1200 };
+    STEPS.into_iter().find(|&s| s >= px).unwrap_or(1200).min(cap)
 }
 
 /// The cover URL to paint at `px`: that size once it has loaded, else the size shown
@@ -450,6 +451,11 @@ fn dissolve(ui: &Ui, site: egui::Id, url: &str, uv: Rect, ready: bool, paint: &m
             return;
         }
         // A cover that never arrives: its placeholder beats freezing the old one.
+        paint(url, uv, 1.0);
+        ctx.data_mut(|d| d.insert_temp(key, Shown { url: url.to_owned(), uv, to: None, swap_at: now, fade_from: None }));
+        return;
+    }
+    if theme::low_spec() {
         paint(url, uv, 1.0);
         ctx.data_mut(|d| d.insert_temp(key, Shown { url: url.to_owned(), uv, to: None, swap_at: now, fade_from: None }));
         return;
@@ -1035,7 +1041,7 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
     }
     let mut area = egui::ScrollArea::horizontal().id_salt(sid).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(t) = target {
-        let v = ui.ctx().animate_value_with_time(anim_id, t, 0.35 * theme::SPEED);
+        let v = ui.ctx().animate_value_with_time(anim_id, t, 0.35 * theme::speed());
         area = area.horizontal_scroll_offset(v);
         if (v - t).abs() < 0.5 {
             ui.ctx().data_mut(|d| d.remove::<f32>(target_id));

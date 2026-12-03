@@ -722,12 +722,24 @@ fn parse_server_queue(v: &Value) -> Option<ServerQueue> {
 }
 
 /// A radio page's tracks, each with whether it's a video (`is_video`).
+/// When YouTube wraps a music video with its official song counterpart (ATV), prefer the song.
 fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
     let tracks = arr(&panel["contents"])
         .iter()
         .filter_map(|i| {
-            let wrapped = &i["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"];
-            let r = if wrapped.is_null() { &i["playlistPanelVideoRenderer"] } else { wrapped };
+            let wrapper = &i["playlistPanelVideoWrapperRenderer"];
+            let primary = &wrapper["primaryRenderer"]["playlistPanelVideoRenderer"];
+            let r = if primary.is_null() {
+                &i["playlistPanelVideoRenderer"]
+            } else if is_video(primary) {
+                arr(&wrapper["counterpart"])
+                    .iter()
+                    .map(|c| &c["counterpartRenderer"]["playlistPanelVideoRenderer"])
+                    .find(|c| video_type(&[&c["navigationEndpoint"]]) == Some("MUSIC_VIDEO_TYPE_ATV"))
+                    .unwrap_or(primary)
+            } else {
+                primary
+            };
             Some((panel_item(r)?, is_video(r)))
         })
         .collect();
@@ -1342,7 +1354,7 @@ fn video_type<'a>(parts: &[&'a Value]) -> Option<&'a str> {
 /// An official music video (the label's upload of a song with its video), not the song
 /// itself, a user upload or a cover.
 fn music_video(parts: &[&Value]) -> bool {
-    video_type(parts) == Some("MUSIC_VIDEO_TYPE_OMV")
+    matches!(video_type(parts), Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"))
 }
 
 fn list_item(r: &Value) -> Option<Track> {

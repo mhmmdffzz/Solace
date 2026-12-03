@@ -76,16 +76,13 @@ fn bundle_of(exe: &Path) -> Option<&Path> {
     exe.ancestors().nth(3).filter(|a| a.extension().is_some_and(|x| x == "app"))
 }
 
-/// Candidate release asset names this copy updates from (prefers clean `solace-*`, falls back to legacy `solace-uncontinued-*`).
-fn asset_names(version: &str) -> [String; 2] {
+/// Release asset name this copy updates from.
+fn asset_name(version: &str) -> String {
     let portable = portable_dir().is_some();
     let arch = std::env::consts::ARCH;
     if cfg!(target_os = "linux") {
         let kind = if portable { "portable-" } else { "" };
-        return [
-            format!("solace-{kind}{version}-linux-{arch}.tar.gz"),
-            format!("solace-uncontinued-{kind}{version}-linux-{arch}.tar.gz"),
-        ];
+        return format!("solace-{kind}{version}-linux-{arch}.tar.gz");
     }
     // ARM64 Windows builds have their own assets; x64 keeps the base names.
     let (suffix, setup) = if cfg!(target_os = "macos") {
@@ -94,15 +91,9 @@ fn asset_names(version: &str) -> [String; 2] {
         (if cfg!(target_arch = "aarch64") { "-arm64" } else { "" }.to_owned(), "exe")
     };
     if portable {
-        [
-            format!("solace-portable-{version}{suffix}.zip"),
-            format!("solace-uncontinued-portable-{version}{suffix}.zip"),
-        ]
+        format!("solace-portable-{version}{suffix}.zip")
     } else {
-        [
-            format!("solace-setup-{version}{suffix}.{setup}"),
-            format!("solace-uncontinued-setup-{version}{suffix}.{setup}"),
-        ]
+        format!("solace-setup-{version}{suffix}.{setup}")
     }
 }
 
@@ -269,13 +260,11 @@ impl Updater {
         }
         let version = tag.trim_start_matches('v').to_owned();
         let portable = portable_dir().is_some();
-        let wants = asset_names(&version);
+        let want = asset_name(&version);
         // A release published before its installer was built: nothing to install
         // yet, so this isn't an error. The next check picks it up.
-        let Some((want, asset)) = release["assets"].as_array().and_then(|a| {
-            wants.iter().find_map(|w| a.iter().find(|x| x["name"] == w.as_str()).map(|x| (w.clone(), x)))
-        }) else {
-            log::info!("update: release {tag} has no {} yet", wants[0]);
+        let Some(asset) = release["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"] == want.as_str())) else {
+            log::info!("update: release {tag} has no {want} yet");
             return Ok(State::UpToDate);
         };
         let url = asset["browser_download_url"].as_str().ok_or_else(|| anyhow::anyhow!("asset has no URL"))?;

@@ -118,6 +118,9 @@ pub struct Shared {
     pub info: Option<crate::hires::Info>,
     /// Flips to true once the download task has stopped (complete, failed or cancelled).
     done: tokio::sync::watch::Sender<bool>,
+    /// Flips to true as soon as the initial head blocks are ready (or the download stops),
+    /// letting the next song start prefetching without waiting for 100% of this track.
+    head_done: tokio::sync::watch::Sender<bool>,
     /// Wakes waiting workers: `limit` lifted, a reader moved or left, or cancelled.
     changed: tokio::sync::Notify,
 }
@@ -149,7 +152,8 @@ impl Shared {
             tempo: Arc::new(std::sync::OnceLock::new()),
             format,
             info,
-            done: tokio::sync::watch::Sender::new(false),
+            done: tokio::sync::watch::Sender::new(n == 0),
+            head_done: tokio::sync::watch::Sender::new(n == 0),
             changed: tokio::sync::Notify::new(),
         })
     }
@@ -176,6 +180,7 @@ impl Shared {
             inner.fetched = n;
         }
         shared.done.send_replace(true);
+        shared.head_done.send_replace(true);
         shared
     }
 
@@ -195,8 +200,14 @@ impl Shared {
     }
 
     /// Wait until the download stops, however it ends.
+    #[allow(dead_code)]
     pub async fn finished(&self) {
         let _ = self.done.subscribe().wait_for(|d| *d).await;
+    }
+
+    /// Wait until the initial playback head blocks are buffered (or the download stops).
+    pub async fn head_ready(&self) {
+        let _ = self.head_done.subscribe().wait_for(|d| *d).await;
     }
 
     /// Why the download stopped early, if it failed.
@@ -207,6 +218,7 @@ impl Shared {
     /// Stop downloading (e.g. a prefetch that was superseded).
     pub fn cancel(&self) {
         self.inner.lock().unwrap().cancelled = true;
+        self.head_done.send_replace(true);
         self.ready.notify_all();
         self.changed.notify_waiters();
     }
@@ -239,6 +251,10 @@ impl Shared {
         inner.in_flight[idx] = false;
         if !std::mem::replace(&mut inner.ever[idx], true) {
             inner.fetched += 1;
+            let head_n = HEAD_BLOCKS.min(inner.blocks.len());
+            if inner.fetched == inner.blocks.len() || inner.ever[..head_n].iter().all(|&b| b) {
+                self.head_done.send_replace(true);
+            }
             if inner.fetched == inner.blocks.len() {
                 self.done.send_replace(true);
             }
@@ -257,6 +273,7 @@ impl Shared {
         log::error!("download failed: {err}");
         FAIL_FROM.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
         self.inner.lock().unwrap().error = Some(err);
+        self.head_done.send_replace(true);
         self.ready.notify_all();
     }
 
@@ -357,6 +374,7 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
         });
     }
     while set.join_next().await.is_some() {}
+    shared.head_done.send_replace(true);
     shared.done.send_replace(true);
 }
 
@@ -468,12 +486,15 @@ async fn download_whole(http: &reqwest::Client, url: &str, ua: &str, shared: &Ar
     .await;
     match result {
         Ok(()) => {
+            shared.head_done.send_replace(true);
             shared.done.send_replace(true);
         }
         Err(e) => {
             if !shared.inner.lock().unwrap().cancelled {
                 shared.fail(format!("stream: {e:#}"));
             }
+            shared.head_done.send_replace(true);
+            shared.done.send_replace(true);
         }
     }
 }

@@ -2,7 +2,8 @@ name: Watch Upstream (ytm-rs)
 
 on:
   schedule:
-    - cron: '0 2 * * 1'
+    # Tuesday 21:00 WIB (14:00 UTC) so upstream notes are ready every Wednesday morning.
+    - cron: '0 14 * * 2'
   workflow_dispatch:
 
 permissions:

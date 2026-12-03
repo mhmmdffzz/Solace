@@ -34,6 +34,51 @@ pub const ACCENT_CHOICES: &[(&str, &str)] = &[
     ("#fbbf24", "Amber"),
 ];
 
+/// Active synced lyric highlight and glow style, independent from the active theme preset.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum LyricAccent {
+    #[default]
+    Theme,
+    WhiteGlow,
+    AccentGlow,
+    NeonAccent,
+}
+
+impl LyricAccent {
+    pub const ALL: [Self; 4] = [Self::Theme, Self::WhiteGlow, Self::AccentGlow, Self::NeonAccent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "Theme default",
+            Self::WhiteGlow => "White glow",
+            Self::AccentGlow => "Accent glow",
+            Self::NeonAccent => "Neon accent",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Theme => "Default",
+            Self::WhiteGlow => "White",
+            Self::AccentGlow => "Glow",
+            Self::NeonAccent => "Neon",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::WhiteGlow => "white",
+            Self::AccentGlow => "glow",
+            Self::NeonAccent => "neon",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL.into_iter().find(|a| a.key() == s).unwrap_or_default()
+    }
+}
+
 /// Light or dark, as the app picked it for what's being drawn (see `set_mode`): the
 /// colours below follow it. Now playing always draws dark, over the album art.
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -285,13 +330,29 @@ pub fn ease_in_out(t: f32) -> f32 {
 /// for how snappy the app feels. (Lyrics keep their own timing.)
 pub const SPEED: f32 = 0.65;
 
+/// Low-spec / Minimum delay mode flag (shared across UI, image loader, and shaders).
+static LOW_SPEC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_low_spec(on: bool) {
+    LOW_SPEC.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn low_spec() -> bool {
+    LOW_SPEC.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Active transition time multiplier: crisp near-instant feel in low-spec mode.
+pub fn speed() -> f32 {
+    if low_spec() { 0.12 } else { SPEED }
+}
+
 /// Animate toward `target` (eased), keyed by `id`. Requests repaints while moving.
 pub fn anim(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: f32, secs: f32) -> f32 {
-    ctx.animate_value_with_time(egui::Id::unique(id), target, secs * SPEED)
+    ctx.animate_value_with_time(egui::Id::unique(id), target, secs * speed())
 }
 
 pub fn anim_bool(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, on: bool, secs: f32) -> f32 {
-    ease_out(ctx.animate_bool_with_time(egui::Id::unique(id), on, secs * SPEED))
+    ease_out(ctx.animate_bool_with_time(egui::Id::unique(id), on, secs * speed()))
 }
 
 // ------------------------------------------------------------------ type
@@ -890,7 +951,7 @@ pub fn install_style(ctx: &egui::Context) {
         s.text_styles.insert(egui::TextStyle::Small, regular(12.0));
         s.visuals = visuals();
         s.interaction.selectable_labels = false;
-        s.animation_time = 0.18 * SPEED;
+        s.animation_time = 0.18 * speed();
     });
 }
 

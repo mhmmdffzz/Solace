@@ -90,6 +90,8 @@ pub enum NpTab {
 /// User intents collected while drawing; applied after the frame's UI pass.
 pub enum Action {
     Play(Vec<Track>, usize),
+    /// Start a list in Spotify-style balanced shuffle mode, keeping original order for un-shuffling.
+    PlayShuffled(Vec<Track>),
     PlayCollection(Target, bool),
     /// Click on a card: songs start a radio, everything else opens its page.
     Open(Target),
@@ -99,6 +101,8 @@ pub enum Action {
     Go(Page),
     QueueJump(usize),
     QueueRemove(usize),
+    /// Drop all upcoming songs after the currently playing track.
+    QueueClear,
     /// A queue row one place up (`dir` negative) or down.
     QueueMove(usize, isize),
     /// Open up next (the player's) or the queue drawer (the bar's).
@@ -433,10 +437,16 @@ pub struct App {
     theme_id: String,
     /// Independent accent override: "song", "theme", "system", or "#rrggbb".
     accent_mode: String,
+    /// Active synced lyric highlight and glow mode independent from the theme preset.
+    lyric_accent: theme::LyricAccent,
+    /// Low-spec / Minimum delay mode for older laptops and instant zero-lag feel.
+    low_spec: bool,
     /// Pause automatically when the active output device disconnects.
     pause_on_disconnect: bool,
     /// Active sleep timer (smooth fade-out before pausing, or pause at end of current song).
     sleep_timer: Option<SleepTimer>,
+    /// Draft custom minutes typed in the Sleep timer manual input row.
+    sleep_custom_input: String,
     /// Launch on Windows startup (`HKCU\...\Run`) and start minimized to tray.
     startup_enabled: bool,
     startup_minimized: bool,
@@ -715,11 +725,15 @@ impl App {
             channels_asked: None,
             switching_to: None,
             sidebar_cache: None,
-            queue: Queue::new(match get("repeat").as_deref() {
-                Some("all") => Repeat::All,
-                Some("one") => Repeat::One,
-                _ => Repeat::Off,
-            }),
+            queue: {
+                let mut q = Queue::new(match get("repeat").as_deref() {
+                    Some("all") => Repeat::All,
+                    Some("one") => Repeat::One,
+                    _ => Repeat::Off,
+                });
+                q.shuffle = get("shuffle").is_some_and(|v| v == "1");
+                q
+            },
             generation: 0,
             buffering: false,
             skip_streak: 0,
@@ -806,8 +820,11 @@ impl App {
                 .filter(|id| crate::preset::all().iter().any(|p| p.id == *id))
                 .unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned()),
             accent_mode: get("accent_mode").filter(|s| !s.is_empty()).unwrap_or_else(|| "song".to_owned()),
+            lyric_accent: theme::LyricAccent::from_key(&get("lyric_accent").unwrap_or_default()),
+            low_spec: get("low_spec").is_some_and(|v| v == "1"),
             pause_on_disconnect: get("pause_on_disconnect").is_none_or(|v| v == "1"),
             sleep_timer: None,
+            sleep_custom_input: String::new(),
             startup_enabled: crate::startup::read_state().0,
             startup_minimized: crate::startup::read_state().1,
             start_minimized_pending: crate::startup::launched_minimized(),
@@ -927,6 +944,7 @@ impl App {
             app.queue_open = true;
         }
         jam::dev_hooks(&mut app);
+        theme::set_low_spec(app.low_spec);
         app.audio.set_normalize(app.normalize);
         app.audio.set_pause_on_disconnect(app.pause_on_disconnect);
         app.set_crossfade();
@@ -1056,7 +1074,7 @@ impl App {
     /// Ask Apple, once, for the motion sleeve of a release: `title` names the song whose
     /// sleeve is wanted, `None` asks for the release `album` itself.
     fn apple_cover(&mut self, album: &str, artist: &str, title: Option<&str>) {
-        if !self.animated_artwork || album.is_empty() || artist.is_empty() {
+        if self.low_spec || !self.animated_artwork || album.is_empty() || artist.is_empty() {
             return;
         }
         let key = apple_key(album, artist, title);
@@ -1080,7 +1098,7 @@ impl App {
     /// The newest frame of that sleeve, started the first time it's seen.
     /// `None` until Apple has answered (or if it has no clip for the release).
     fn apple_sprite(&mut self, ctx: &egui::Context, album: &str, artist: &str, title: Option<&str>, max_width: u32) -> Option<widgets::MotionSprite> {
-        if !self.animated_artwork {
+        if self.low_spec || !self.animated_artwork {
             return None;
         }
         let key = apple_key(album, artist, title);
@@ -1206,6 +1224,25 @@ impl App {
         self.sleep_timer = timer;
     }
 
+    /// Set a manual sleep timer in minutes (clamped to 1..=720).
+    pub(super) fn set_custom_sleep_timer(&mut self, now: f64, mins: u32) {
+        let mins = mins.clamp(1, 720);
+        self.set_sleep_timer(Some(SleepTimer::At { end_at: now + f64::from(mins) * 60.0, base_vol: None }));
+        self.toast(format!("Sleep timer: {mins} minute{}", if mins == 1 { "" } else { "s" }));
+    }
+
+    /// Extend an active countdown sleep timer by `add_mins` without resetting it.
+    pub(super) fn extend_sleep_timer(&mut self, now: f64, add_mins: u32) {
+        let add = f64::from(add_mins.clamp(1, 720)) * 60.0;
+        let next_end = match self.sleep_timer {
+            Some(SleepTimer::At { end_at, .. }) => end_at.max(now) + add,
+            _ => now + add,
+        };
+        // Restores base_vol automatically if currently mid-fade.
+        self.set_sleep_timer(Some(SleepTimer::At { end_at: next_end, base_vol: None }));
+        self.toast(format!("Sleep timer: +{add_mins} min"));
+    }
+
     pub(super) fn sleep_timer_label(&self, now: f64) -> String {
         match self.sleep_timer {
             None => "Off".to_owned(),
@@ -1251,10 +1288,10 @@ impl App {
         }
     }
 
-    /// Whether pages draw light: only the ytm-rs theme has a light mode, and it follows
+    /// Whether pages draw light: the default Solace look and Solace Glass follow
     /// Settings › Appearance › Mode.
     fn light_pages(&self, ctx: &egui::Context) -> bool {
-        self.look().id == crate::preset::DEFAULT_ID && self.appearance.is_light(ctx)
+        matches!(self.look().id.as_str(), crate::preset::DEFAULT_ID | "solace-glass") && self.appearance.is_light(ctx)
     }
 
     /// The active theme preset. Synced once per frame (`sync_look`), so this is a plain
@@ -1382,20 +1419,27 @@ impl eframe::App for App {
         // lyrics ask for every frame while they animate (the karaoke sweep must be
         // smooth). Each egui frame re-lays-out the UI, so frame rate is the main CPU cost.
         let playing = self.playing();
+        let focused = ctx.input(|i| i.focused);
         if self.window_hidden {
             // In the tray or minimized: nothing to draw, only the player bookkeeping.
             if playing || self.buffering {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
+        } else if !focused && !self.mini.showing() {
+            // Behind other windows: throttle background animations and 60 fps equalizer
+            // so CPU/iGPU stay cool while multitasking or gaming.
+            if playing || self.buffering {
+                ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 400 } else { 200 }));
+            }
         } else if self.np_open && playing && !self.mini.busy() {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 50 } else { 33 }));
         } else if playing && self.mini.showing() && self.mini.lyrics {
             // The band's line lights word by word; four frames a second reads as a lag.
-            ctx.request_repaint_after(Duration::from_millis(33));
+            ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 50 } else { 33 }));
         } else if playing && widgets::equalizer_shown(ctx) {
-            // The playing row's bars need a steady, full rate to read as smooth.
-            ctx.request_repaint_after(Duration::from_millis(16));
-        } else if playing && self.anim_bg && shell::pages_bg_moves(self.look()) {
+            // The playing row's bars need a steady rate to read as smooth (lighter in low-spec).
+            ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 50 } else { 16 }));
+        } else if playing && !self.low_spec && self.anim_bg && shell::pages_bg_moves(self.look()) {
             ctx.request_repaint_after(Duration::from_millis(66));
         } else if playing || self.buffering {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1404,6 +1448,13 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // In the tray or minimized: skip full egui layout, cover painting, and shaders.
+        if self.window_hidden && std::env::var_os("YTM_BACKGROUND").is_none() {
+            if let Some(url) = self.share_pending.take() {
+                ctx.copy_text(url);
+            }
+            return;
+        }
         self.shortcuts(&ctx);
         let now = ctx.input(|i| i.time);
         let screen = ctx.content_rect();
@@ -1468,12 +1519,24 @@ impl eframe::App for App {
                 SidebarStyle::Glass => egui::Frame::new().fill(theme::panel(side_alpha)).inner_margin(side_margin),
                 SidebarStyle::Transparent => egui::Frame::new().inner_margin(side_margin),
                 SidebarStyle::Solid => egui::Frame::new().fill(look.solid()).inner_margin(side_margin),
-                SidebarStyle::Floating => egui::Frame::new()
-                    .fill(theme::panel(side_alpha.max(0.3)))
-                    .stroke(egui::Stroke::new(1.0, theme::glass(0.08)))
-                    .corner_radius(egui::CornerRadius::same(theme::panel_radius().max(12)))
-                    .outer_margin(egui::Margin { left: 10, right: 4, top: 10, bottom: 10 })
-                    .inner_margin(egui::Margin::symmetric(12, 14)),
+                SidebarStyle::Floating => {
+                    let is_solace_glass = look.id == "solace-glass";
+                    let mut frame = egui::Frame::new()
+                        .fill(theme::panel(if is_solace_glass { if light { 0.62 } else { 0.44 } } else { side_alpha.max(0.3) }))
+                        .stroke(egui::Stroke::new(1.0, theme::glass(if is_solace_glass { if light { 0.16 } else { 0.18 } } else { 0.08 })))
+                        .corner_radius(egui::CornerRadius::same(theme::panel_radius().max(12)))
+                        .outer_margin(egui::Margin { left: 10, right: 4, top: 10, bottom: 10 })
+                        .inner_margin(egui::Margin::symmetric(12, 14));
+                    if is_solace_glass {
+                        frame = frame.shadow(egui::epaint::Shadow {
+                            offset: [0, 8],
+                            blur: 24,
+                            spread: 0,
+                            color: theme::shade(if light { 0.12 } else { 0.36 }),
+                        });
+                    }
+                    frame
+                }
             };
             // The sidebar first, so it runs the window's full height: the player floats
             // over the main section only, and the page content scrolls under it.
@@ -1587,6 +1650,7 @@ impl eframe::App for App {
         };
         storage.set_string("repeat", repeat.into());
         let b = |v: bool| if v { "1" } else { "0" }.to_owned();
+        storage.set_string("shuffle", b(self.queue.shuffle));
         storage.set_string("autoplay", b(self.autoplay));
         storage.set_string("recent_searches", serde_json::to_string(&self.recent_searches).unwrap_or_default());
         storage.set_string("jam_name", self.jam.name.clone());
@@ -1653,6 +1717,8 @@ impl eframe::App for App {
             storage.set_string("theme", self.theme_id.clone());
         }
         storage.set_string("accent_mode", self.accent_mode.clone());
+        storage.set_string("lyric_accent", self.lyric_accent.key().to_owned());
+        storage.set_string("low_spec", b(self.low_spec));
         if dev_var("YTM_FONT").is_none() {
             storage.set_string("font", theme::font_choice());
         }
@@ -1825,6 +1891,29 @@ fn smooth_wheel(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
     const NOTCH_PX: f32 = 70.0;
     const GLIDE: f32 = 0.06; // time constant, seconds (settles in ~0.18 s)
     let viewport_h = raw.screen_rect.map_or(800.0, |r| r.height());
+    // Low-spec / Minimum delay: apply wheel deltas immediately with zero glide frames.
+    if app.low_spec {
+        app.wheel_pending = egui::Vec2::ZERO;
+        for e in &mut raw.events {
+            if let egui::Event::MouseWheel { unit, delta, modifiers, .. } = e
+                && !modifiers.command
+                && !modifiers.ctrl
+            {
+                match unit {
+                    egui::MouseWheelUnit::Line => {
+                        *delta *= NOTCH_PX;
+                        *unit = egui::MouseWheelUnit::Point;
+                    }
+                    egui::MouseWheelUnit::Page => {
+                        *delta *= viewport_h * 0.8;
+                        *unit = egui::MouseWheelUnit::Point;
+                    }
+                    egui::MouseWheelUnit::Point => {}
+                }
+            }
+        }
+        return;
+    }
     raw.events.retain(|e| match e {
         egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.command && !modifiers.ctrl => {
             let px = match unit {
@@ -1859,17 +1948,162 @@ fn smooth_wheel(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
     ctx.request_repaint();
 }
 
-/// Fisher-Yates with a clock-seeded xorshift; shuffling doesn't need a real RNG crate.
-pub fn shuffle<T>(v: &mut [T]) {
-    let mut x = std::time::SystemTime::now()
+fn rng_seed() -> u64 {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0x9e37_79b9_7f4a_7c15, |d| d.as_nanos() as u64)
-        | 1;
+        .map_or(0x9e37_79b9_7f4a_7c15, |d| d.as_nanos() as u64);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut z = nanos.wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) | 1
+}
+
+fn rng_next(x: &mut u64) -> u64 {
+    *x ^= *x << 13;
+    *x ^= *x >> 7;
+    *x ^= *x << 17;
+    *x
+}
+
+fn rng_f64(x: &mut u64) -> f64 {
+    (rng_next(x) >> 11) as f64 * (1.0 / ((1u64 << 53) as f64))
+}
+
+fn shuffle_with<T>(v: &mut [T], x: &mut u64) {
     for i in (1..v.len()).rev() {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        v.swap(i, (x % (i as u64 + 1)) as usize);
+        let j = (rng_next(x) % (i as u64 + 1)) as usize;
+        v.swap(i, j);
+    }
+}
+
+/// Primary artist key (normalized lowercase) used by balanced shuffle to spread
+/// songs by the same artist evenly across the queue.
+pub fn primary_artist(t: &Track) -> Option<String> {
+    t.artists
+        .first()
+        .map(|a| a.name.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn shuffle_group_key(t: &Track) -> String {
+    if let Some(a) = primary_artist(t) {
+        return format!("a:{a}");
+    }
+    if let Some(alb) = &t.album {
+        let n = alb.name.trim().to_ascii_lowercase();
+        if !n.is_empty() {
+            return format!("alb:{n}");
+        }
+    }
+    format!("id:{}", t.id)
+}
+
+/// Spotify-style balanced shuffle (Martin Fiedler's algorithm): groups songs by
+/// primary artist, shuffles within each artist, spaces each artist's songs evenly
+/// across [0, 1) with a random phase offset and organic jitter, then breaks any
+/// accidental same-artist adjacency (and avoids repeating `avoid_artist` first).
+pub fn shuffle_tracks(tracks: &mut [Track], avoid_artist: Option<&str>) {
+    let n = tracks.len();
+    if n <= 1 {
+        return;
+    }
+    let mut rng = rng_seed();
+    let keys: Vec<String> = tracks.iter().map(shuffle_group_key).collect();
+    let mut by_key: HashMap<&str, usize> = HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (idx, k) in keys.iter().enumerate() {
+        if let Some(&g) = by_key.get(k.as_str()) {
+            groups[g].push(idx);
+        } else {
+            by_key.insert(k.as_str(), groups.len());
+            groups.push(vec![idx]);
+        }
+    }
+    if groups.len() == 1 {
+        shuffle_with(tracks, &mut rng);
+        return;
+    }
+
+    let mut scored: Vec<(f64, usize)> = Vec::with_capacity(n);
+    for mut group in groups {
+        shuffle_with(&mut group, &mut rng);
+        let k = group.len();
+        if k == 1 {
+            scored.push((rng_f64(&mut rng), group[0]));
+        } else {
+            let step = 1.0 / k as f64;
+            let offset = rng_f64(&mut rng) * step;
+            for (j, idx) in group.into_iter().enumerate() {
+                let jitter = (rng_f64(&mut rng) - 0.5) * 0.4 * step;
+                let pos = (j as f64 * step + offset + jitter).rem_euclid(1.0);
+                scored.push((pos, idx));
+            }
+        }
+    }
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut order: Vec<usize> = scored.into_iter().map(|(_, idx)| idx).collect();
+
+    let avoid_key = avoid_artist.map(|a| format!("a:{}", a.trim().to_ascii_lowercase()));
+
+    if let Some(ref avoid) = avoid_key
+        && keys[order[0]] == *avoid
+    {
+        let pick = (1..n)
+            .find(|&j| {
+                keys[order[j]] != *avoid
+                    && (j + 1 >= n || keys[order[j + 1]] != *avoid)
+                    && (j == 1 || keys[order[j - 1]] != *avoid)
+            })
+            .or_else(|| (1..n).find(|&j| keys[order[j]] != *avoid));
+        if let Some(j) = pick {
+            order.swap(0, j);
+        }
+    }
+
+    for i in 1..n {
+        if keys[order[i]] != keys[order[i - 1]] {
+            continue;
+        }
+        let dup = keys[order[i]].as_str();
+        let next_i = (i + 1 < n).then(|| keys[order[i + 1]].as_str());
+        let swap_ok = |j: usize, ord: &[usize]| -> bool {
+            let kj = keys[ord[j]].as_str();
+            if kj == dup {
+                return false;
+            }
+            if j == i + 1 {
+                return j + 1 >= n || keys[ord[j + 1]] != dup;
+            }
+            if j == 0 && avoid_key.as_deref() == Some(dup) {
+                return false;
+            }
+            if next_i.is_some_and(|nk| kj == nk) {
+                return false;
+            }
+            let left_ok = j == 0 || keys[ord[j - 1]] != dup;
+            let right_ok = j + 1 >= n || keys[ord[j + 1]] != dup;
+            left_ok && right_ok
+        };
+        if let Some(j) = ((i + 1)..n).find(|&j| swap_ok(j, &order)).or_else(|| (0..i.saturating_sub(1)).find(|&j| swap_ok(j, &order))) {
+            order.swap(i, j);
+        }
+    }
+
+    let mut at: Vec<usize> = (0..n).collect();
+    let mut loc: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        let want = order[i];
+        let j = loc[want];
+        if j != i {
+            tracks.swap(i, j);
+            let displaced = at[i];
+            at[i] = want;
+            at[j] = displaced;
+            loc[want] = i;
+            loc[displaced] = j;
+        }
     }
 }
 

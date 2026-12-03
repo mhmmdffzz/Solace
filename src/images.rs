@@ -40,7 +40,8 @@ impl HttpImages {
     pub fn new(backend: Backend) -> Self {
         let dir = backend.data_dir().join("thumbs");
         let _ = std::fs::create_dir_all(&dir);
-        trim(&dir);
+        let trim_dir = dir.clone();
+        std::thread::spawn(move || trim(&trim_dir));
         Self { backend, cache: Default::default(), dir }
     }
 }
@@ -104,9 +105,17 @@ impl BytesLoader for HttpImages {
             (self.backend.http(), self.cache.clone(), uri.to_owned(), self.backend.clone());
         let file = disk_path(&self.dir, &uri);
         self.backend.spawn(async move {
-            if let Ok(bytes) = std::fs::read(&file) {
+            let read_file = file.clone();
+            let cached = tokio::task::spawn_blocking(move || {
+                let bytes = std::fs::read(&read_file).ok()?;
                 // Touch it, so trimming drops pictures that aren't used any more.
-                let _ = std::fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                let _ = std::fs::File::options().write(true).open(&read_file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                Some(bytes)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(bytes) = cached {
                 if let Some(slot) = cache.lock().unwrap().get_mut(&uri) {
                     *slot = Entry::Ready(Arc::from(bytes), None);
                 }
@@ -125,10 +134,14 @@ impl BytesLoader for HttpImages {
             .await;
             let entry = match res {
                 Ok((bytes, mime)) => {
-                    if bytes.len() <= DISK_MAX_FILE {
-                        let _ = std::fs::write(&file, &bytes);
+                    let shared: Arc<[u8]> = Arc::from(&bytes[..]);
+                    if shared.len() <= DISK_MAX_FILE {
+                        let write_bytes = shared.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let _ = std::fs::write(&file, &write_bytes);
+                        });
                     }
-                    Entry::Ready(Arc::from(&bytes[..]), mime)
+                    Entry::Ready(shared, mime)
                 }
                 Err(e) => Entry::Failed(e.to_string(), Instant::now()),
             };
@@ -243,15 +256,16 @@ impl TextureLoader for Textures {
     fn end_pass(&self, pass_index: u64) {
         let mut state = self.state.lock().unwrap();
         state.pass = pass_index;
+        let budget = if crate::theme::low_spec() { 32 * 1024 * 1024 } else { TEXTURE_BUDGET };
         let mut total = state.cache.values().map(|t| t.handle.byte_size()).sum::<usize>();
-        if total <= TEXTURE_BUDGET {
+        if total <= budget {
             return;
         }
         // Oldest first; anything drawn in the last couple of frames stays.
         let mut old: Vec<(u64, String)> = state.cache.iter().filter(|(_, t)| t.last_used + 2 < pass_index).map(|(k, t)| (t.last_used, k.clone())).collect();
         old.sort_unstable();
         for (_, uri) in old {
-            if total <= TEXTURE_BUDGET * 3 / 4 {
+            if total <= budget * 3 / 4 {
                 break;
             }
             if let Some(t) = state.cache.remove(&uri) {

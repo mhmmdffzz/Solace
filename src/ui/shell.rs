@@ -69,7 +69,7 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     let dim = if light { 1.0 } else { look.app.page_dim.unwrap_or(b.page_dim).clamp(0.02, 1.0) };
     // Now playing animates the shader itself, so keep the clock running for it too.
     let animated = matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0;
-    let moving = app.anim_bg && animated && app.playing();
+    let moving = !app.low_spec && app.anim_bg && animated && app.playing();
     if moving {
         app.bg_time += dt * b.speed as f64;
     }
@@ -80,13 +80,13 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     painter.rect_filled(screen, 0.0, base_color(app));
     let art = matches!(mode, BgMode::Kawarp | BgMode::CoverStatic | BgMode::CoverFullbleed);
     if let Some(bg) = app.bg.as_ref().filter(|_| art) {
-        let blend = theme::ease_in_out(((now - app.art_changed) / 1.4) as f32);
+        let blend = if app.low_spec { 1.0 } else { theme::ease_in_out(((now - app.art_changed) / 1.4) as f32) };
         if blend < 1.0 {
             // The crossfade to new art finishes even while paused.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
-        let level = if app.reactive_bg && app.playing() { app.audio.status.level() * b.reactive } else { 0.0 };
-        let still = mode == BgMode::CoverStatic;
+        let level = if !app.low_spec && app.reactive_bg && app.playing() { app.audio.status.level() * b.reactive } else { 0.0 };
+        let still = app.low_spec || mode == BgMode::CoverStatic;
         bg.paint(
             &painter,
             screen,
@@ -167,7 +167,7 @@ pub const RAIL_W: f32 = 76.0;
 
 /// How collapsed the sidebar is, 0 (full) to 1 (icon rail), eased over the toggle.
 pub fn sidebar_collapse(app: &App, ctx: &egui::Context) -> f32 {
-    let t = ctx.animate_bool_with_time(egui::Id::unique("sidebar-collapse"), app.sidebar_collapsed, 0.28 * theme::SPEED);
+    let t = ctx.animate_bool_with_time(egui::Id::unique("sidebar-collapse"), app.sidebar_collapsed, 0.28 * theme::speed());
     // Ease in-out: starts and lands gently in both directions.
     t * t * (3.0 - 2.0 * t)
 }
@@ -211,6 +211,12 @@ fn sidebar_toggle_button(ui: &mut Ui, at: Pos2, collapsed: bool) -> bool {
 /// and covers keep their column (24 pt from the left) and the labels fade and clip.
 pub fn sidebar(app: &mut App, ui: &mut Ui) {
     const ICON_X: f32 = 24.0;
+    if app.look().id == "solace-glass" {
+        let r = ui.max_rect().expand2(vec2(12.0, 14.0));
+        let sheen = Rect::from_min_max(r.min, pos2(r.max.x, (r.min.y + 72.0).min(r.max.y)));
+        vgradient(ui.painter(), sheen, theme::glass(if theme::light() { 0.14 } else { 0.08 }), Color32::TRANSPARENT);
+        ui.painter().hline(r.x_range().shrink(18.0), r.top() + 1.0, egui::Stroke::new(1.0, theme::glass(if theme::light() { 0.26 } else { 0.24 })));
+    }
     let t = sidebar_collapse(app, ui.ctx());
     let collapsed = app.sidebar_collapsed;
     // Labels fade out over the first two thirds of collapsing (and back in late).
@@ -746,11 +752,16 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     widgets::soft_shadow(ui, cap, H / 2.0, 20.0, 0.45);
     // Frosted: the page's colours show through a milky pane, with a lit top half and
     // a bright rim standing in for the blur egui can't do.
-    ui.painter().rect_filled(cap, H / 2.0, theme::panel(0.88));
+    let is_glass = app.look().id == "solace-glass";
+    let panel_a = if is_glass { if theme::light() { 0.72 } else { 0.76 } } else { 0.88 };
+    let top_a = if is_glass { if theme::light() { 0.12 } else { 0.11 } } else { 0.07 };
+    let stroke_a = if is_glass { if theme::light() { 0.20 } else { 0.26 } } else { 0.20 };
+    let rim_a = if is_glass { if theme::light() { 0.28 } else { 0.34 } } else { 0.24 };
+    ui.painter().rect_filled(cap, H / 2.0, theme::panel(panel_a));
     let top = Rect::from_min_max(cap.min, pos2(cap.max.x, cap.min.y + H * 0.55));
-    ui.painter().rect_filled(top, egui::CornerRadius { nw: 28, ne: 28, sw: 0, se: 0 }, theme::glass(0.07));
-    ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(0.2)), egui::StrokeKind::Inside);
-    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, theme::glass(0.24)));
+    ui.painter().rect_filled(top, egui::CornerRadius { nw: 28, ne: 28, sw: 0, se: 0 }, theme::glass(top_a));
+    ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(stroke_a)), egui::StrokeKind::Inside);
+    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, theme::glass(rim_a)));
 
     let status = app.audio.status.clone();
     // An Automix handoff keeps the outgoing song on this strip until the next one is
@@ -789,11 +800,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     };
     let mid = run_l + (run_w - 8.0) / 2.0;
     if !narrow {
-        let r = tbtn(ui, run_l + 14.0, "shuffle", "Shuffle up next");
+        let on = app.queue.shuffle;
+        let r = tbtn(ui, run_l + 14.0, "shuffle", if on { "Shuffle: On" } else { "Shuffle: Off" });
         let h = theme::anim_bool(&ctx, r.id.with("h"), r.hovered(), 0.12);
-        glyphs::draw(ui, r.rect.center(), 28.0, glyphs::SHUFFLE, ink(h));
+        glyphs::draw(ui, r.rect.center(), 28.0, glyphs::SHUFFLE, if on { accent } else { ink(h) });
         if r.clicked() {
-            app.shuffle_upcoming();
+            app.toggle_shuffle();
         }
     }
     let r = tbtn(ui, mid - 33.0, "prev", "Previous");
@@ -1154,7 +1166,26 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             return;
         }
         let start = app.queue.index.unwrap_or(0);
-        ui.checkbox(&mut app.autoplay, egui::RichText::new("Autoplay similar songs").color(theme::text_dim())).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let has_upcoming = app.queue.index.is_some_and(|i| i + 1 < app.queue.tracks.len());
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut app.autoplay, egui::RichText::new("Autoplay similar songs").color(theme::text_dim())).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if has_upcoming {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let g = widgets::galley(ui, "Clear", theme::semibold(12.0), theme::text_dim(), 60.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 24.0), Sense::click());
+                    let resp = named(resp, "Clear upcoming queue")
+                        .on_hover_text("Remove all upcoming songs (keeps the playing song)")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+                    ui.painter().rect_filled(r, 12.0, theme::glass(0.07 + 0.08 * h));
+                    let col = theme::lerp_color(theme::text_dim(), theme::text(), h);
+                    ui.painter().galley(r.center() - g.size() / 2.0, g, col);
+                    if resp.clicked() {
+                        app.actions.push(Action::QueueClear);
+                    }
+                });
+            }
+        });
         ui.add_space(6.0);
         let (queue, liked, acts, has_current) = (&app.queue.tracks, &app.liked, &mut app.actions, app.queue.index.is_some());
         widgets::visible_rows(ui, queue.len() - start, |ui, k| {

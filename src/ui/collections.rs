@@ -8,7 +8,7 @@ use crate::model::{ShelfKind, Target, Track};
 
 use super::lists::{Arrival, Done, LIKED_MUSIC, Opened, Start};
 use super::queue::QueueFill;
-use super::{App, shuffle};
+use super::App;
 
 impl App {
     /// Load an album or playlist, unless a load of it is under way. `changed`: if one is,
@@ -66,15 +66,17 @@ impl App {
 
     /// Play a kept album or playlist from the start; one still coming in fills the queue
     /// as the rest arrives.
-    pub(super) fn play_opened(&mut self, id: String, shuffled: bool) {
+    pub(super) fn play_opened(&mut self, id: String, force_shuffle: bool) {
         let Some(o) = self.opened(&id).filter(|o| !o.c.tracks.is_empty()) else { return };
-        let mut tracks = o.c.tracks.clone();
-        if shuffled {
-            shuffle(&mut tracks);
-        }
+        let tracks = o.c.tracks.clone();
+        let shuffled = force_shuffle || self.queue.shuffle;
         let fill = self.receiving(&id).then(|| QueueFill { id: id.clone(), load: o.load, shuffled, ran_out: false });
         self.queue_source = Some(if o.c.is_album { Target::Album(id) } else { Target::Playlist(id) });
-        self.play_list_filling(tracks, 0, fill);
+        if shuffled {
+            self.play_list_shuffled(tracks, None, fill);
+        } else {
+            self.play_list_filling(tracks, 0, fill);
+        }
     }
 
     /// The album or playlist on screen.

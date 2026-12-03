@@ -1,12 +1,12 @@
 ; Inno Setup script for Solace.
 ; Build: cargo build --release, then
 ;   iscc installer\solace.iss
-; Output: installer\Output\solace-uncontinued-setup-<version>.exe
+; Output: installer\Output\solace-setup-<version>.exe
 ; ARM64: cargo build --release --target aarch64-pc-windows-msvc, then
-;   iscc /DArm64 installer\solace.iss  ->  solace-uncontinued-setup-<version>-arm64.exe
+;   iscc /DArm64 installer\solace.iss  ->  solace-setup-<version>-arm64.exe
 
 #define AppName "Solace"
-#define AppVersion "2.0.3"
+#define AppVersion "2.0.4"
 #define AppExe "Solace.exe"
 #ifdef Arm64
   #define Arch "arm64"
@@ -34,7 +34,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed={#Arch}
 ArchitecturesInstallIn64BitMode={#Arch}
 MinVersion=10.0
-OutputBaseFilename=solace-uncontinued-setup-{#AppVersion}{#Suffix}
+OutputBaseFilename=solace-setup-{#AppVersion}{#Suffix}
 Compression=lzma2/ultra
 SolidCompression=yes
 WizardStyle=modern

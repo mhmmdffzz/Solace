@@ -43,6 +43,64 @@
   }
  },
  {
+  "id": "solace-glass",
+  "name": "Solace Glass",
+  "creators": [
+   "mhmmdffzz"
+  ],
+  "blurb": "iOS-inspired floating glass sidebar and luminous pill player bar over a calm warped cover backdrop, with Dark and Light Glass modes.",
+  "background": {
+   "mode": "kawarp",
+   "intensity": 0.9,
+   "saturation": 1.35,
+   "speed": 0.85,
+   "scale": 1.18,
+   "np_dim": 0.68,
+   "page_dim": 0.56,
+   "reactive": 0.6,
+   "solid": "#0b0d14"
+  },
+  "accent": "cover",
+  "lyrics": {
+   "font": "SF Pro Display",
+   "size": 1.25,
+   "anchor": 0.43,
+   "inactive_alpha": 0.28,
+   "falloff": 0.01,
+   "past_alpha": 0.08,
+   "blur": 1.8,
+   "lift": 2.5,
+   "glow": 0.35,
+   "glow_color": "white",
+   "blur_scope": "upcoming"
+  },
+  "cover": {
+   "radius": 18,
+   "size": 0.96,
+   "shadow": 0.6,
+   "glow": 0.25
+  },
+  "chrome": {
+   "glass": 1.18,
+   "radius": 16,
+   "player_bar": "floating"
+  },
+  "app": {
+   "font": "SF Pro Display",
+   "page_bg": "same",
+   "sidebar": "floating",
+   "sidebar_alpha": 0.42,
+   "bar_alpha": 0.78,
+   "bar_border": true,
+   "nav": "pill",
+   "chip": "pill",
+   "card_radius": 14,
+   "thumb_radius": 8,
+   "panel_radius": 18,
+   "hover": 1.05
+  }
+ },
+ {
   "id": "apple-music",
   "name": "Apple Music",
   "creators": [

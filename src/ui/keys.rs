@@ -31,6 +31,7 @@ pub enum Cmd {
     Close,
     MiniPlayer,
     Sidebar,
+    Shuffle,
 }
 
 impl Cmd {
@@ -50,6 +51,7 @@ impl Cmd {
         Self::Close,
         Self::MiniPlayer,
         Self::Sidebar,
+        Self::Shuffle,
     ];
 
     pub fn info(self) -> &'static Info {
@@ -115,6 +117,7 @@ impl Info {
             Cmd::Close => "close",
             Cmd::MiniPlayer => "mini_player",
             Cmd::Sidebar => "sidebar",
+            Cmd::Shuffle => "shuffle",
         }
     }
 }
@@ -139,6 +142,7 @@ pub const INFOS: &[Info] = &[
     Info { cmd: Cmd::Close, label: "Close now playing", default: combo(Key::Escape, false, false, false), guard: Guard::Anywhere, repeat: false },
     Info { cmd: Cmd::MiniPlayer, label: "Mini player", default: combo(Key::M, true, false, false), guard: Guard::Anywhere, repeat: false },
     Info { cmd: Cmd::Sidebar, label: "Collapse sidebar", default: combo(Key::B, true, false, false), guard: Guard::Anywhere, repeat: false },
+    Info { cmd: Cmd::Shuffle, label: "Shuffle", default: combo(Key::S, false, false, false), guard: Guard::NotTyping, repeat: false },
 ];
 
 impl Combo {

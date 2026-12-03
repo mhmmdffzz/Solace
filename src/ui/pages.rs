@@ -710,9 +710,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
                 play_pill(ui, acts, &target, tracks);
                 if circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), "Shuffle", false).clicked() && !tracks.is_empty() {
-                    let mut t = tracks.clone();
-                    super::shuffle(&mut t);
-                    acts.push(Action::Play(t, 0));
+                    acts.push(Action::PlayShuffled(tracks.clone()));
                 }
                 if circle_action(ui, CircleGlyph::Char(icon::SEARCH), "Search in this list", filter_on).clicked() {
                     toggle_search = true;
@@ -930,9 +928,7 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.spacing_mut().item_spacing.x = 10.0;
         play_pill(ui, acts, &Target::Artist(id.to_owned()), top);
         if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() && !top.is_empty() {
-            let mut t = top.clone();
-            super::shuffle(&mut t);
-            acts.push(Action::Play(t, 0));
+            acts.push(Action::PlayShuffled(top.clone()));
         }
         if let Some(first) = top.first()
             && pill(ui, "Radio", Some(icon::RADIO), false).clicked() {
@@ -1048,9 +1044,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                     app.pick_uploads(ui.ctx());
                 }
                 if app.uploads.as_ref().is_some_and(|u| !u.is_empty()) && pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
-                    let mut t = app.uploads.clone().unwrap_or_default();
-                    super::shuffle(&mut t);
-                    app.actions.push(Action::Play(t, 0));
+                    app.actions.push(Action::PlayShuffled(app.uploads.clone().unwrap_or_default()));
                 }
             });
             ui.add_space(6.0);
@@ -1082,9 +1076,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                         app.actions.push(Action::Play(liked.clone(), 0));
                     }
                     if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
-                        let mut t = liked.clone();
-                        super::shuffle(&mut t);
-                        app.actions.push(Action::Play(t, 0));
+                        app.actions.push(Action::PlayShuffled(liked.clone()));
                     }
                     select_pill(ui, &mut app.selection, &app.page);
                 });
@@ -1147,9 +1139,7 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
             app.actions.push(Action::Play(songs.clone(), 0));
         }
         if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
-            let mut t = songs.clone();
-            super::shuffle(&mut t);
-            app.actions.push(Action::Play(t, 0));
+            app.actions.push(Action::PlayShuffled(songs.clone()));
         }
         if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
             crate::downloads::open_folder();
@@ -1440,20 +1430,32 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         divider(ui);
         let now = ui.input(|i| i.time);
         let sleep_label = app.sleep_timer_label(now);
+        let has_countdown = matches!(app.sleep_timer, Some(super::SleepTimer::At { .. }));
+        let is_off = app.sleep_timer.is_none();
+        let is_eos = matches!(app.sleep_timer, Some(super::SleepTimer::EndOfSong));
         let mut sleep_pick: Option<Option<super::SleepTimer>> = None;
+        let mut sleep_extend = false;
+        let mut sleep_custom: Option<u32> = None;
         setting_row(ui, "Sleep timer", Some("Gently fade out volume and pause playback after a timer or at the end of the current song."), |ui| {
             let btn = dropdown_button(ui, &sleep_label, 180.0, "Sleep timer");
-            egui::Popup::menu(&btn).show(|ui| {
-                ui.set_width(180.0);
+            egui::Popup::menu(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_width(220.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 ui.add_space(4.0);
+                if has_countdown {
+                    if option_row(ui, "+5 minutes", false).clicked() {
+                        sleep_extend = true;
+                        ui.close();
+                    }
+                    divider(ui);
+                }
                 let choices: &[(&str, Option<super::SleepTimer>, bool)] = &[
-                    ("Off", None, app.sleep_timer.is_none()),
+                    ("Off", None, is_off),
                     ("15 minutes", Some(super::SleepTimer::At { end_at: now + 15.0 * 60.0, base_vol: None }), false),
                     ("30 minutes", Some(super::SleepTimer::At { end_at: now + 30.0 * 60.0, base_vol: None }), false),
                     ("45 minutes", Some(super::SleepTimer::At { end_at: now + 45.0 * 60.0, base_vol: None }), false),
                     ("60 minutes", Some(super::SleepTimer::At { end_at: now + 60.0 * 60.0, base_vol: None }), false),
-                    ("End of this song", Some(super::SleepTimer::EndOfSong), matches!(app.sleep_timer, Some(super::SleepTimer::EndOfSong))),
+                    ("End of this song", Some(super::SleepTimer::EndOfSong), is_eos),
                 ];
                 for (title, val, selected) in choices {
                     if option_row(ui, title, *selected).clicked() {
@@ -1462,9 +1464,43 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 ui.add_space(4.0);
+                divider(ui);
+                ui.add_space(6.0);
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                let field_r = Rect::from_min_max(pos2(row.left() + 8.0, row.top()), pos2(row.right() - 56.0, row.bottom()));
+                ui.painter().rect_filled(field_r, 8.0, theme::glass(0.08));
+                let edit = ui.put(
+                    field_r.shrink2(vec2(8.0, 3.0)),
+                    egui::TextEdit::singleline(&mut app.sleep_custom_input)
+                        .hint_text(RichText::new("Custom min").color(theme::text_faint()))
+                        .font(theme::regular(13.0))
+                        .char_limit(3)
+                        .frame(egui::Frame::NONE)
+                        .align(egui::Align2::LEFT_CENTER),
+                );
+                app.sleep_custom_input.retain(|c| c.is_ascii_digit());
+                let parsed = app.sleep_custom_input.parse::<u32>().ok().filter(|&m| (1..=720).contains(&m));
+                let btn_r = Rect::from_min_max(pos2(row.right() - 48.0, row.top()), pos2(row.right() - 8.0, row.bottom()));
+                let set_resp = ui.interact(btn_r, ui.scope_id().with("settings-sleep-set"), if parsed.is_some() { Sense::click() } else { Sense::hover() });
+                let set_resp = if parsed.is_some() { set_resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { set_resp };
+                let fill = if parsed.is_some() { app.accent_color() } else { theme::glass(0.08) };
+                let fg = if parsed.is_some() { Color32::from_gray(15) } else { theme::text_faint() };
+                ui.painter().rect_filled(btn_r, 8.0, fill);
+                ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, "Set", theme::semibold(12.5), fg);
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if let Some(m) = parsed.filter(|_| set_resp.clicked() || enter) {
+                    sleep_custom = Some(m);
+                    app.sleep_custom_input.clear();
+                    ui.close();
+                }
+                ui.add_space(6.0);
             });
         });
-        if let Some(pick) = sleep_pick {
+        if sleep_extend {
+            app.extend_sleep_timer(now, 5);
+        } else if let Some(mins) = sleep_custom {
+            app.set_custom_sleep_timer(now, mins);
+        } else if let Some(pick) = sleep_pick {
             app.set_sleep_timer(pick);
         }
         divider(ui);
@@ -1615,8 +1651,8 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         divider(ui);
         let cached = *app.cache_bytes.lock().unwrap();
         let cache_desc = match cached {
-            Some(bytes) => format!("{} used by cached album covers and artwork. Clearing keeps your settings, sign-ins and downloads.", super::backup::format_bytes(bytes)),
-            None => "Calculating cached artwork size…".to_owned(),
+            Some(bytes) => format!("{} used by cached artwork, lyrics, and song metadata. Clearing keeps your settings, sign-ins and downloads.", super::backup::format_bytes(bytes)),
+            None => "Calculating cache size…".to_owned(),
         };
         let mut clear_clicked = false;
         setting_row(ui, "Cache", Some(&cache_desc), |ui| {
@@ -1624,9 +1660,10 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         });
         if clear_clicked {
             let freed = super::backup::clear_cache(app.backend.data_dir());
+            app.backend.clear_caches();
             ui.ctx().forget_all_images();
             *app.cache_bytes.lock().unwrap() = Some(0);
-            app.toast(format!("Cleared {} of cached artwork", super::backup::format_bytes(freed)));
+            app.toast(format!("Cleared {} of cache", super::backup::format_bytes(freed)));
         }
     });
 }
@@ -1667,6 +1704,27 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
                 });
             });
         });
+        divider(ui);
+        let current_lyric_accent = app.lyric_accent;
+        let mut lyric_accent_pick: Option<theme::LyricAccent> = None;
+        setting_row(ui, "Lyric accent", Some("Active synced lyric highlight and neon glow across every theme (including reCover)."), |ui| {
+            let btn = dropdown_button(ui, current_lyric_accent.label(), 200.0, "Lyric accent");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(200.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for mode in theme::LyricAccent::ALL {
+                    if option_row(ui, mode.label(), mode == current_lyric_accent).clicked() {
+                        lyric_accent_pick = Some(mode);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        if let Some(mode) = lyric_accent_pick {
+            app.lyric_accent = mode;
+        }
         divider(ui);
         setting_row(ui, "Text size", Some("Make the lyrics larger or smaller. Works on top of the theme's own size."), |ui| {
             let (min, max, step) = super::lyric_prefs::TEXT_SCALE;
@@ -1771,10 +1829,10 @@ fn settings_artists(app: &mut App, ui: &mut Ui) {
 fn settings_appearance(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Appearance", None);
     settings_card(ui, |ui| {
-        let current_theme = crate::preset::get(&app.theme_id).name.as_str();
+        let current_preset = crate::preset::get(&app.theme_id);
         let mut theme_pick: Option<String> = None;
-        setting_row(ui, "Theme", Some("Visual preset for backgrounds, chrome, and lyrics. Includes Solace Midnight and community presets."), |ui| {
-            let btn = dropdown_button(ui, current_theme, 200.0, "Theme");
+        setting_row(ui, "Theme", Some(current_preset.blurb.as_str()), |ui| {
+            let btn = dropdown_button(ui, current_preset.name.as_str(), 200.0, "Theme");
             let just_opened = btn.clicked();
             egui::Popup::menu(&btn).show(|ui| {
                 ui.set_width(220.0);
@@ -1783,7 +1841,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                     ui.add_space(4.0);
                     for preset in crate::preset::all() {
                         let on = preset.id == app.theme_id;
-                        let r = option_row(ui, &preset.name, on);
+                        let r = option_row(ui, &preset.name, on).on_hover_text(&preset.blurb);
                         if on && just_opened {
                             r.scroll_to_me(Some(egui::Align::Center));
                         }
@@ -1940,6 +1998,16 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
             if pill(ui, "Export", None, false).clicked() {
                 app.export_settings_dialog(ui.ctx());
+            }
+        });
+        divider(ui);
+        setting_row(ui, "Low-spec / Minimum delay", Some("Snappy near-instant transitions, direct wheel scrolling, static backdrop, lighter lyrics rendering, and lower RAM/VRAM usage for older laptops."), |ui| {
+            if toggle(ui, &mut app.low_spec, "Low-spec / Minimum delay").changed() {
+                theme::set_low_spec(app.low_spec);
+                app.chrome_applied = None;
+                if app.low_spec {
+                    app.deload_motion();
+                }
             }
         });
         divider(ui);

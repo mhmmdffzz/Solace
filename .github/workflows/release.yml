@@ -66,7 +66,7 @@ jobs:
             New-Item -ItemType Directory -Force $out | Out-Null
             Copy-Item "$($b.dir)\bitchord.exe" "$out\Solace.exe"
             Copy-Item "$($b.dir)\WebView2Loader.dll", installer\portable.txt, README.md, LICENSE $out
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\solace-uncontinued-portable-$env:VERSION$($b.suffix).zip" -C $out Solace.exe WebView2Loader.dll portable.txt README.md LICENSE
+            & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\solace-portable-$env:VERSION$($b.suffix).zip" -C $out Solace.exe WebView2Loader.dll portable.txt README.md LICENSE
             if ($LASTEXITCODE) { exit 1 }
           }
 
@@ -74,10 +74,10 @@ jobs:
         with:
           name: windows
           path: |
-            installer/Output/solace-uncontinued-setup-${{ env.VERSION }}.exe
-            installer/Output/solace-uncontinued-portable-${{ env.VERSION }}.zip
-            installer/Output/solace-uncontinued-setup-${{ env.VERSION }}-arm64.exe
-            installer/Output/solace-uncontinued-portable-${{ env.VERSION }}-arm64.zip
+            installer/Output/solace-setup-${{ env.VERSION }}.exe
+            installer/Output/solace-portable-${{ env.VERSION }}.zip
+            installer/Output/solace-setup-${{ env.VERSION }}-arm64.exe
+            installer/Output/solace-portable-${{ env.VERSION }}-arm64.zip
           if-no-files-found: error
 
   linux:
@@ -104,14 +104,14 @@ jobs:
 
       - name: Build tarballs
         run: |
-          dir="solace-uncontinued-$VERSION-linux-x86_64"
+          dir="solace-$VERSION-linux-x86_64"
           mkdir -p "out/$dir"
           cp target/release/bitchord "out/$dir/solace"
           cp linux/install.sh linux/solace.desktop README.md LICENSE "out/$dir/"
           cp assets/icon/icon.png "out/$dir/solace.png"
           chmod 755 "out/$dir/solace" "out/$dir/install.sh"
           tar -czf "out/$dir.tar.gz" -C out "$dir"
-          dir="solace-uncontinued-portable-$VERSION-linux-x86_64"
+          dir="solace-portable-$VERSION-linux-x86_64"
           mkdir -p "out/$dir"
           cp target/release/bitchord "out/$dir/solace"
           cp linux/portable.txt README.md LICENSE "out/$dir/"
@@ -122,8 +122,8 @@ jobs:
         with:
           name: linux
           path: |
-            out/solace-uncontinued-${{ env.VERSION }}-linux-x86_64.tar.gz
-            out/solace-uncontinued-portable-${{ env.VERSION }}-linux-x86_64.tar.gz
+            out/solace-${{ env.VERSION }}-linux-x86_64.tar.gz
+            out/solace-portable-${{ env.VERSION }}-linux-x86_64.tar.gz
           if-no-files-found: error
 
   publish:
@@ -161,9 +161,9 @@ jobs:
             fi
             cat <<EOF
           ## Downloads
-          - **Windows x64**: \`solace-uncontinued-setup-${ver}.exe\` (installer) or \`solace-uncontinued-portable-${ver}.zip\`
-          - **Windows ARM64**: \`solace-uncontinued-setup-${ver}-arm64.exe\` or \`solace-uncontinued-portable-${ver}-arm64.zip\`
-          - **Linux (x86_64)**: \`solace-uncontinued-${ver}-linux-x86_64.tar.gz\` or \`solace-uncontinued-portable-${ver}-linux-x86_64.tar.gz\`
+          - **Windows x64**: \`solace-setup-${ver}.exe\` (installer) or \`solace-portable-${ver}.zip\`
+          - **Windows ARM64**: \`solace-setup-${ver}-arm64.exe\` or \`solace-portable-${ver}-arm64.zip\`
+          - **Linux (x86_64)**: \`solace-${ver}-linux-x86_64.tar.gz\` or \`solace-portable-${ver}-linux-x86_64.tar.gz\`
           - **Checksums**: \`SHA256SUMS.txt\`
 
           > **Windows SmartScreen:** Because this build is unsigned, choose **More info -> Run anyway** if Windows prompts on first launch.

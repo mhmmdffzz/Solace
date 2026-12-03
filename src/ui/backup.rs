@@ -14,12 +14,15 @@ use super::{App, CROSSFADE_MAX, keys};
 pub struct SettingsBackup {
     pub theme_id: String,
     pub accent_mode: String,
+    pub lyric_accent: String,
+    pub low_spec: bool,
     pub appearance: String,
     pub anim_bg: bool,
     pub reactive_bg: bool,
     pub animated_artwork: bool,
     pub show_nerd_stats: bool,
     pub font: String,
+    pub shuffle: bool,
     pub autoplay: bool,
     pub normalize: bool,
     pub log_volume: bool,
@@ -48,12 +51,15 @@ impl Default for SettingsBackup {
         Self {
             theme_id: crate::preset::DEFAULT_ID.to_owned(),
             accent_mode: "song".to_owned(),
+            lyric_accent: "theme".to_owned(),
+            low_spec: false,
             appearance: "system".to_owned(),
             anim_bg: true,
             reactive_bg: true,
             animated_artwork: false,
             show_nerd_stats: false,
             font: String::new(),
+            shuffle: false,
             autoplay: true,
             normalize: true,
             log_volume: true,
@@ -89,12 +95,15 @@ impl App {
         SettingsBackup {
             theme_id: self.theme_id.clone(),
             accent_mode: self.accent_mode.clone(),
+            lyric_accent: self.lyric_accent.key().to_owned(),
+            low_spec: self.low_spec,
             appearance: self.appearance.key().to_owned(),
             anim_bg: self.anim_bg,
             reactive_bg: self.reactive_bg,
             animated_artwork: self.animated_artwork,
             show_nerd_stats: self.show_nerd_stats,
             font: theme::font_choice(),
+            shuffle: self.queue.shuffle,
             autoplay: self.autoplay,
             normalize: self.normalize,
             log_volume: self.log_volume,
@@ -127,6 +136,12 @@ impl App {
         };
         self.chrome_applied = None;
         self.accent_mode = b.accent_mode;
+        self.lyric_accent = theme::LyricAccent::from_key(&b.lyric_accent);
+        self.low_spec = b.low_spec;
+        theme::set_low_spec(self.low_spec);
+        if self.low_spec {
+            self.deload_motion();
+        }
         self.appearance = theme::Appearance::from_key(&b.appearance);
         self.anim_bg = b.anim_bg;
         self.reactive_bg = b.reactive_bg;
@@ -136,6 +151,7 @@ impl App {
         }
         self.show_nerd_stats = b.show_nerd_stats;
         theme::set_font_choice(&b.font);
+        self.queue.shuffle = b.shuffle;
         self.autoplay = b.autoplay;
         self.normalize = b.normalize;
         self.audio.set_normalize(self.normalize);
@@ -228,8 +244,8 @@ impl App {
     }
 }
 
-/// Safe artwork / media cache subdirectories under `data_dir`.
-const CACHE_DIRS: &[&str] = &["thumbs", "motion", "media-cover"];
+/// Safe artwork / media / metadata cache subdirectories under `data_dir`.
+const CACHE_DIRS: &[&str] = &["thumbs", "motion", "media-cover", "lyrics-cache", "song-cache"];
 
 fn dir_size(path: &Path) -> u64 {
     let Ok(rd) = std::fs::read_dir(path) else { return 0 };

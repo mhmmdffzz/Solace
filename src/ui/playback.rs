@@ -176,6 +176,15 @@ impl App {
         self.play_current();
     }
 
+    /// Start a list in Spotify-style balanced shuffle mode, keeping original order for un-shuffling.
+    pub(super) fn play_list_shuffled(&mut self, tracks: Vec<Track>, start: Option<usize>, fill: Option<QueueFill>) {
+        if !self.queue.replace_shuffled(tracks, start, fill) {
+            return;
+        }
+        self.play_pending = None;
+        self.play_current();
+    }
+
     /// Put last session's queue back, paused at the saved position, without loading audio.
     pub(super) fn restore_session(&mut self, json: &str) {
         let Ok(s) = serde_json::from_str::<Session>(json) else { return };
@@ -346,9 +355,9 @@ impl App {
     }
 
     /// Keep the queue topped up so autoplay never stalls at the end; a playlist still
-    /// coming in goes first.
+    /// coming in or repeating goes first.
     pub(super) fn top_up(&mut self) {
-        if self.autoplay && !self.radio_pending && !self.jam.follows() && self.queue.fill.is_none() && self.queue.at_end()
+        if self.autoplay && self.queue.repeat == Repeat::Off && !self.radio_pending && !self.jam.follows() && self.queue.fill.is_none() && self.queue.at_end()
             && let Some(t) = self.current().cloned()
         {
             self.radio_pending = true;
@@ -409,10 +418,23 @@ impl App {
         }
     }
 
-    /// Fetch whatever plays after the current track so skipping is instant.
+    /// Fetch whatever plays after the current track so skipping is instant, and
+    /// pre-warm song-version lookups for the next 2-3 upcoming music videos.
     pub(super) fn prefetch_next(&self) {
         if let Some(t) = self.queue.upcoming() {
             self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(t), track: Some(t.clone()) });
+        }
+        if self.play_songs {
+            let mvs: Vec<Track> = self
+                .queue
+                .upcoming_slice(3)
+                .into_iter()
+                .skip(1)
+                .filter(|t| t.music_video)
+                .collect();
+            if !mvs.is_empty() {
+                self.backend.request(Req::WarmSongs(mvs));
+            }
         }
     }
 
@@ -478,14 +500,13 @@ impl App {
         self.audio.send(if playing { AudioCmd::Pause } else { AudioCmd::Resume });
     }
 
-    pub(super) fn shuffle_upcoming(&mut self) {
+    pub(super) fn toggle_shuffle(&mut self) {
         if self.jam.locked() {
             return self.toast("Only the host can shuffle the party");
         }
-        if self.queue.shuffle_upcoming() {
-            self.toast("Shuffled up next");
-            self.prefetch_next();
-        }
+        let on = self.queue.toggle_shuffle();
+        self.toast(if on { "Shuffle on" } else { "Shuffle off" });
+        self.prefetch_next();
     }
 }
 

@@ -34,6 +34,11 @@ pub struct Queue {
     /// The song playing (or paused, or loading).
     pub index: Option<usize>,
     pub repeat: Repeat,
+    /// Persistent Spotify-style shuffle mode.
+    pub shuffle: bool,
+    /// Original unshuffled order of the active queue so toggling shuffle off
+    /// restores the playlist/album sequence without interrupting playback.
+    unshuffled: Option<Vec<Track>>,
     /// The queue is a playlist played while its songs were still coming in: the rest
     /// join the queue as they arrive.
     pub fill: Option<QueueFill>,
@@ -46,7 +51,11 @@ const SAVED_AFTER: usize = 150;
 
 impl Queue {
     pub fn new(repeat: Repeat) -> Self {
-        Self { tracks: Vec::new(), index: None, repeat, fill: None }
+        Self { tracks: Vec::new(), index: None, repeat, shuffle: false, unshuffled: None, fill: None }
+    }
+
+    pub fn clear_unshuffled(&mut self) {
+        self.unshuffled = None;
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -65,8 +74,44 @@ impl Queue {
             return false;
         }
         self.fill = fill;
+        self.unshuffled = None;
         self.index = Some(start.min(tracks.len() - 1));
         self.tracks = tracks;
+        true
+    }
+
+    /// Play `original` in Spotify-style balanced shuffle mode, preserving `original`
+    /// so toggling shuffle off restores the playlist order. When `start_track` is
+    /// `Some(i)`, that song plays first and all other tracks are shuffled behind it.
+    pub fn replace_shuffled(&mut self, original: Vec<Track>, start_track: Option<usize>, mut fill: Option<QueueFill>) -> bool {
+        if original.is_empty() {
+            return false;
+        }
+        self.shuffle = true;
+        self.unshuffled = Some(original.clone());
+        if let Some(f) = &mut fill {
+            f.shuffled = true;
+        }
+        self.fill = fill;
+        self.tracks = match start_track {
+            Some(i) => {
+                let idx = i.min(original.len() - 1);
+                let mut rest = original;
+                let picked = rest.remove(idx);
+                let avoid = super::primary_artist(&picked);
+                super::shuffle_tracks(&mut rest, avoid.as_deref());
+                let mut out = Vec::with_capacity(rest.len() + 1);
+                out.push(picked);
+                out.extend(rest);
+                out
+            }
+            None => {
+                let mut shuffled = original;
+                super::shuffle_tracks(&mut shuffled, None);
+                shuffled
+            }
+        };
+        self.index = Some(0);
         true
     }
 
@@ -76,6 +121,7 @@ impl Queue {
         self.tracks = tracks;
         self.index = Some(index);
         self.fill = None;
+        self.unshuffled = None;
     }
 
     /// Next, or the end of a song: true when there's a song to play. At the end of a
@@ -89,6 +135,10 @@ impl Queue {
             fill.ran_out = true;
             return false;
         } else if self.repeat == Repeat::All && !self.tracks.is_empty() {
+            if self.shuffle && self.tracks.len() > 1 {
+                let avoid = self.current().and_then(super::primary_artist);
+                super::shuffle_tracks(&mut self.tracks, avoid.as_deref());
+            }
             self.index = Some(0);
         } else {
             return false;
@@ -117,6 +167,35 @@ impl Queue {
         }
     }
 
+    /// Up to `max` tracks coming after the current song, for lightweight metadata pre-lookup.
+    pub fn upcoming_slice(&self, max: usize) -> Vec<Track> {
+        let Some(i) = self.index else { return Vec::new() };
+        if self.repeat == Repeat::One || max == 0 {
+            return Vec::new();
+        }
+        let mut out: Vec<Track> = self.tracks.iter().skip(i + 1).take(max).cloned().collect();
+        if self.repeat == Repeat::All && out.len() < max {
+            let need = max - out.len();
+            out.extend(self.tracks.iter().take(i).take(need).cloned());
+        }
+        out
+    }
+
+    /// Drop every upcoming song after the currently playing track without interrupting playback.
+    /// Returns how many songs were removed.
+    pub fn clear_upcoming(&mut self) -> usize {
+        let Some(cur) = self.index else { return 0 };
+        let keep = (cur + 1).min(self.tracks.len());
+        let removed = self.tracks.len().saturating_sub(keep);
+        if removed == 0 {
+            return 0;
+        }
+        self.tracks.truncate(keep);
+        self.fill = None;
+        self.unshuffled = None;
+        removed
+    }
+
     /// A song started: it no longer waits for a playlist's next songs.
     pub fn started(&mut self) {
         if let Some(fill) = &mut self.fill {
@@ -124,22 +203,53 @@ impl Queue {
         }
     }
 
-    /// Shuffle what's still to come (and what of a playlist is still coming in): false
-    /// when nothing is.
-    pub fn shuffle_upcoming(&mut self) -> bool {
-        let start = self.index.map_or(0, |i| i + 1);
-        if start >= self.tracks.len() {
-            return false;
+    /// Toggle Spotify-style shuffle mode. Turning it on saves the original order and
+    /// shuffles all other tracks in the queue behind the current song using balanced
+    /// artist spacing; turning it off restores the original order at the current song.
+    pub fn toggle_shuffle(&mut self) -> bool {
+        if !self.shuffle {
+            self.shuffle = true;
+            if self.tracks.len() > 1 {
+                self.unshuffled = Some(self.tracks.clone());
+                if let Some(cur_idx) = self.index {
+                    let cur = self.tracks.remove(cur_idx);
+                    let avoid = super::primary_artist(&cur);
+                    super::shuffle_tracks(&mut self.tracks, avoid.as_deref());
+                    self.tracks.insert(0, cur);
+                    self.index = Some(0);
+                } else {
+                    super::shuffle_tracks(&mut self.tracks, None);
+                }
+            }
+            if let Some(fill) = &mut self.fill {
+                fill.shuffled = true;
+            }
+        } else {
+            self.shuffle = false;
+            if let Some(orig) = self.unshuffled.take() {
+                if let Some(cur_id) = self.current().map(|t| t.id.clone()) {
+                    if let Some(pos) = orig.iter().position(|t| t.id == cur_id) {
+                        self.tracks = orig;
+                        self.index = Some(pos);
+                    }
+                } else {
+                    self.tracks = orig;
+                }
+            }
+            if let Some(fill) = &mut self.fill {
+                fill.shuffled = false;
+            }
         }
-        super::shuffle(&mut self.tracks[start..]);
-        if let Some(fill) = &mut self.fill {
-            fill.shuffled = true;
-        }
-        true
+        self.shuffle
     }
 
     /// Play `t` after the current song: true when nothing was playing, so it starts now.
     pub fn play_next(&mut self, t: Track) -> bool {
+        let cur_id = self.current().map(|c| c.id.clone());
+        if let Some(orig) = &mut self.unshuffled {
+            let at = cur_id.as_deref().and_then(|id| orig.iter().position(|x| x.id == id)).map_or(orig.len(), |i| (i + 1).min(orig.len()));
+            orig.insert(at, t.clone());
+        }
         let at = self.index.map_or(0, |i| i + 1).min(self.tracks.len());
         self.tracks.insert(at, t);
         if self.index.is_some() {
@@ -151,6 +261,9 @@ impl Queue {
 
     /// Add `t` at the end: true when nothing was playing, so it starts now.
     pub fn enqueue(&mut self, t: Track) -> bool {
+        if let Some(orig) = &mut self.unshuffled {
+            orig.push(t.clone());
+        }
         self.tracks.push(t);
         if self.index.is_some() {
             return false;
@@ -162,9 +275,15 @@ impl Queue {
     /// Take song `i` out, unless it's the one playing.
     pub fn remove(&mut self, i: usize) {
         if i < self.tracks.len() && Some(i) != self.index {
+            let removed_id = self.tracks[i].id.clone();
             self.tracks.remove(i);
             if let Some(cur) = self.index.filter(|&c| c > i) {
                 self.index = Some(cur - 1);
+            }
+            if let Some(orig) = &mut self.unshuffled
+                && let Some(pos) = orig.iter().position(|t| t.id == removed_id)
+            {
+                orig.remove(pos);
             }
         }
     }
@@ -186,7 +305,11 @@ impl Queue {
     pub fn add_radio(&mut self, seed: &str, tracks: Vec<Track>) -> bool {
         let have: std::collections::HashSet<String> = self.tracks.iter().map(|t| t.id.clone()).collect();
         let was_at_end = self.at_end();
-        self.tracks.extend(tracks.into_iter().filter(|t| t.id != seed && !have.contains(&t.id)));
+        let added: Vec<Track> = tracks.into_iter().filter(|t| t.id != seed && !have.contains(&t.id)).collect();
+        if let Some(orig) = &mut self.unshuffled {
+            orig.extend(added.iter().cloned());
+        }
+        self.tracks.extend(added);
         was_at_end
     }
 
@@ -204,11 +327,15 @@ impl Queue {
             return None;
         }
         let was_at_end = self.at_end();
+        if let Some(orig) = &mut self.unshuffled {
+            orig.extend(tracks.iter().cloned());
+        }
         self.tracks.extend(tracks);
         if shuffled {
             // Mixed into what's still to come, past the next song (it may be loading already).
             let from = self.index.map_or(0, |i| i + if was_at_end { 1 } else { 2 }).min(self.tracks.len());
-            super::shuffle(&mut self.tracks[from..]);
+            let avoid = from.checked_sub(1).and_then(|p| self.tracks.get(p)).and_then(super::primary_artist);
+            super::shuffle_tracks(&mut self.tracks[from..], avoid.as_deref());
         }
         Some(Filled { ran_out, was_at_end })
     }
@@ -396,22 +523,84 @@ mod tests {
     }
 
     #[test]
-    fn shuffling_up_next_leaves_what_played() {
+    fn toggle_shuffle_shuffles_whole_queue_and_restores_order() {
         let songs: Vec<String> = (0..40).map(|i| i.to_string()).collect();
         let refs: Vec<&str> = songs.iter().map(String::as_str).collect();
-        let mut q = queue(&refs, 5, Repeat::Off);
+        let mut q = queue(&refs, 35, Repeat::Off);
         q.fill = filling("PL1", 1, false);
-        assert!(q.shuffle_upcoming());
+        // Turning shuffle on from near the end puts current first and shuffles ALL 39 others behind it.
+        assert!(q.toggle_shuffle());
+        assert!(q.shuffle);
         assert!(q.fill.as_ref().unwrap().shuffled);
-        assert_eq!(ids(&q)[..6], refs[..6]);
-        let mut rest: Vec<&str> = ids(&q)[6..].to_vec();
-        // 34 songs coming back in their order by chance is too unlikely to happen.
-        assert_ne!(rest, refs[6..]);
+        assert_eq!(q.index, Some(0));
+        assert_eq!(q.current().unwrap().id, "35");
+        let mut rest: Vec<&str> = ids(&q)[1..].to_vec();
+        assert_eq!(rest.len(), 39);
+        assert_ne!(rest, refs.iter().copied().filter(|&s| s != "35").collect::<Vec<_>>());
         rest.sort_by_key(|s| s.parse::<u32>().unwrap());
-        assert_eq!(rest, refs[6..]);
-        // At the last song there's nothing to shuffle.
-        let mut q = queue(&["a", "b"], 1, Repeat::Off);
-        assert!(!q.shuffle_upcoming());
+        assert_eq!(rest, refs.iter().copied().filter(|&s| s != "35").collect::<Vec<_>>());
+        // Turning shuffle off restores original playlist order right at the currently playing song.
+        assert!(q.advance());
+        let playing_now = q.current().unwrap().id.clone();
+        assert!(!q.toggle_shuffle());
+        assert!(!q.shuffle);
+        assert!(!q.fill.as_ref().unwrap().shuffled);
+        assert_eq!(ids(&q), refs);
+        assert_eq!(q.current().unwrap().id, playing_now);
+    }
+
+    #[test]
+    fn spotify_shuffle_spreads_same_artist_tracks() {
+        use crate::model::Link;
+        let artist_track = |id: &str, artist: &str| Track {
+            id: id.into(),
+            title: id.into(),
+            artists: vec![Link { name: artist.into(), id: None }],
+            album: None,
+            duration: None,
+            thumbs: vec![],
+            track_nr: None,
+            plays: None,
+            music_video: false,
+        };
+        let mut list = Vec::new();
+        for a in ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"] {
+            for k in 0..8 {
+                list.push(artist_track(&format!("{a}-{k}"), a));
+            }
+        }
+        // Run several times to verify consistent anti-clustering & leading artist avoidance.
+        for _ in 0..10 {
+            let mut copy = list.clone();
+            super::super::shuffle_tracks(&mut copy, Some("alpha"));
+            assert_eq!(copy.len(), 40);
+            assert_ne!(super::super::primary_artist(&copy[0]).as_deref(), Some("alpha"));
+            for w in copy.windows(2) {
+                assert_ne!(
+                    super::super::primary_artist(&w[0]),
+                    super::super::primary_artist(&w[1]),
+                    "adjacent tracks from same artist in balanced shuffle"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replace_shuffled_keeps_clicked_track_first() {
+        let songs: Vec<Track> = (0..30).map(|i| track(&i.to_string())).collect();
+        let mut q = Queue::new(Repeat::All);
+        assert!(q.replace_shuffled(songs, Some(12), None));
+        assert!(q.shuffle);
+        assert_eq!(q.index, Some(0));
+        assert_eq!(q.current().unwrap().id, "12");
+        assert_eq!(q.tracks.len(), 30);
+        // Repeat All wraps and reshuffles cleanly.
+        q.index = Some(29);
+        let before = ids(&q).into_iter().map(str::to_owned).collect::<Vec<_>>();
+        assert!(q.advance());
+        assert_eq!(q.index, Some(0));
+        let after = ids(&q).into_iter().map(str::to_owned).collect::<Vec<_>>();
+        assert_ne!(before, after);
     }
 
     #[test]
@@ -442,5 +631,16 @@ mod tests {
         let (saved, i) = q.saved().unwrap();
         assert_eq!((saved.len(), i), (10, 3));
         assert!(Queue::new(Repeat::Off).saved().is_none());
+    }
+
+    #[test]
+    fn clear_upcoming_keeps_current_song_and_drops_rest() {
+        let mut q = queue(&["a", "b", "c", "d"], 1, Repeat::Off);
+        q.fill = filling("PL1", 1, false);
+        assert_eq!(q.clear_upcoming(), 2);
+        assert_eq!(ids(&q), ["a", "b"]);
+        assert_eq!(q.current().unwrap().id, "b");
+        assert!(q.fill.is_none());
+        assert_eq!(q.clear_upcoming(), 0);
     }
 }

@@ -559,6 +559,7 @@ fn reconcile(app: &mut App, ctx: &egui::Context, party: &Party, head: Option<&Pl
             };
             app.queue_source = None;
             app.queue.fill = None;
+            app.queue.clear_unshuffled();
             app.play_pending = None;
             app.queue.tracks = party.queue[i..].iter().take(1 + MAX_UPCOMING).cloned().collect();
             app.queue.index = Some(0);
@@ -595,6 +596,7 @@ fn reconcile(app: &mut App, ctx: &egui::Context, party: &Party, head: Option<&Pl
         if remade {
             // The party's order is the room's now; a playlist still loading can't add over it.
             app.queue.fill = None;
+            app.queue.clear_unshuffled();
         }
     }
 
@@ -699,13 +701,15 @@ pub fn refused(app: &App, a: &Action) -> bool {
     match a {
         // The song already playing is a pause, and pausing is ours to do here.
         Action::Play(tracks, i) => !tracks.get(*i).is_some_and(|t| app.current_id() == Some(t.id.as_str())),
-        Action::PlayCollection(..)
+        Action::PlayShuffled(_)
+        | Action::PlayCollection(..)
         | Action::PlayNext(_)
         | Action::Enqueue(_)
         | Action::Radio(_)
         | Action::Open(Target::Song(_))
         | Action::QueueJump(_)
         | Action::QueueRemove(_)
+        | Action::QueueClear
         | Action::QueueMove(..)
         | Action::Seek(_) => true,
         _ => false,

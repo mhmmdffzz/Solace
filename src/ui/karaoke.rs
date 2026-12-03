@@ -172,6 +172,7 @@ struct Cfg {
     /// `--blyrics-glow-color` alpha on the container and on held words.
     glow_alpha: f32,
     long_glow_alpha: f32,
+    low_spec: bool,
     css: Option<ThemeCss>,
 }
 
@@ -185,7 +186,8 @@ impl Cfg {
         self.active_scale.max(self.css.as_ref().and_then(|c| c.hover_scale).unwrap_or(1.0)).max(1.0)
     }
 
-    fn new(s: &LyricStyle, accent: Color32, width: f32, viewport: f32, centered: bool, scale: f32) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn new(s: &LyricStyle, accent: Color32, lyric_accent: theme::LyricAccent, low_spec: bool, width: f32, viewport: f32, centered: bool, scale: f32) -> Self {
         let css = s.css.clone();
         // Font size and rem: a theme's own `--blyrics-font-size` steps in YouTube Music's
         // 10 px rem; otherwise 48 pt scaled by the preset with the extension's proportions.
@@ -223,21 +225,48 @@ impl Cfg {
         // The app's own look: a letter rises by the preset's lift and stays there, so
         // the words already sung sit above the line being sung.
         let (crest, settle) = if css.is_some() { (wave[0], wave[1]) } else { (s.lift.clamp(0.0, 8.0) / size, s.lift.clamp(0.0, 8.0) / size) };
-        let (glow_alpha, long_glow_alpha) = match css.as_ref().and_then(|c| c.glow_alpha) {
+        let (mut glow_alpha, mut long_glow_alpha) = match css.as_ref().and_then(|c| c.glow_alpha) {
             Some(a) => (a, css.as_ref().and_then(|c| c.long_word_glow_alpha).unwrap_or(a)),
             // A look without a glow setting of its own glows only as much as its preset asks:
             // the default look has none.
             None => (glow, glow),
         };
+        let mut active = crate::preset::paint(&s.sung_color, accent);
+        let mut glow_col = crate::preset::paint(&s.glow_color, accent);
+        let mut glow_rem = if css.is_some() { 0.8 } else { 0.8 * (1.0 + glow) };
+        match lyric_accent {
+            theme::LyricAccent::Theme => {}
+            theme::LyricAccent::WhiteGlow => {
+                active = Color32::WHITE;
+                glow_col = Color32::WHITE;
+                glow_alpha = glow_alpha.max(0.55);
+                long_glow_alpha = long_glow_alpha.max(0.78);
+                glow_rem = glow_rem.max(0.95);
+            }
+            theme::LyricAccent::AccentGlow => {
+                active = if low_spec { theme::lerp_color(Color32::WHITE, accent, 0.32) } else { Color32::WHITE };
+                glow_col = accent;
+                glow_alpha = glow_alpha.max(0.68);
+                long_glow_alpha = long_glow_alpha.max(0.88);
+                glow_rem = glow_rem.max(1.05);
+            }
+            theme::LyricAccent::NeonAccent => {
+                active = accent;
+                glow_col = accent;
+                glow_alpha = glow_alpha.max(0.72);
+                long_glow_alpha = long_glow_alpha.max(0.92);
+                glow_rem = glow_rem.max(1.1);
+            }
+        }
         let pad = css.as_ref().and_then(|c| c.padding_inline).map_or((0.0, 0.0), |p| (p[0] * rem / 10.0, p[1] * rem / 10.0));
         Self {
             font: theme::effective_font(&s.font),
             weight,
             size,
-            active: crate::preset::paint(&s.sung_color, accent),
+            active,
             inactive_alpha: s.active_alpha,
-            glow: crate::preset::paint(&s.glow_color, accent),
-            glow_rem: if css.is_some() { 0.8 } else { 0.8 * (1.0 + glow) },
+            glow: glow_col,
+            glow_rem,
             scale: 0.95,
             active_scale: s.active_scale.max(1.0),
             padding: rem * 2.0 * (s.line_gap / 0.6).clamp(0.2, 3.0),
@@ -251,16 +280,17 @@ impl Cfg {
             falloff: s.falloff,
             min_alpha: s.min_alpha,
             past_alpha: s.past_alpha,
-            blur: s.blur,
+            blur: if low_spec { 0.0 } else { s.blur },
             blur_scope: s.blur_scope,
             rem,
             bg_em: css.as_ref().and_then(|c| c.background_em).unwrap_or(0.75),
             pad,
             // A theme opts out of the sideways pop; the app's own look doesn't have it.
-            wobble: css.as_ref().is_some_and(|c| !c.no_wobble),
+            wobble: !low_spec && css.as_ref().is_some_and(|c| !c.no_wobble),
             wave_duration: wave[2] as f64,
             glow_alpha,
             long_glow_alpha,
+            low_spec,
             css,
         }
     }
@@ -822,6 +852,8 @@ pub struct Frame<'a> {
     pub rect: Rect,
     pub style: &'a LyricStyle,
     pub accent: Color32,
+    pub lyric_accent: theme::LyricAccent,
+    pub low_spec: bool,
     pub centered: bool,
     /// The listener's lyrics text size, a multiple of the theme's.
     pub scale: f32,
@@ -867,7 +899,7 @@ impl View {
         let rect = f.rect;
         let ctx = ui.ctx().clone();
         self.shown_pass = ctx.cumulative_pass_nr();
-        let cfg = Cfg::new(f.style, f.accent, rect.width(), ctx.content_rect().width(), f.centered, f.scale);
+        let cfg = Cfg::new(f.style, f.accent, f.lyric_accent, f.low_spec, rect.width(), ctx.content_rect().width(), f.centered, f.scale);
         let layout_key = hash((f.key, rect.width().round() as i32, cfg.size.to_bits(), cfg.padding.to_bits(), cfg.max_scale().to_bits(), cfg.centered, &cfg.font, cfg.weight as u8));
         if self.layout.as_ref().is_none_or(|l| l.key != layout_key) {
             self.relayout(ui, &cfg, &f, layout_key, rect);
@@ -1091,9 +1123,10 @@ impl View {
                 };
                 let s = &mut self.states[i];
                 s.opacity.set(target.0, f.now, op_t.0, op_t.1);
-                s.blur.set(target.1, f.now, blur_t.0, blur_t.1);
-                animating |= s.opacity.moving(f.now) || s.blur.moving(f.now);
-                (cfg.inactive_alpha, s.opacity.value(f.now), s.blur.value(f.now))
+                let blur_target = if cfg.low_spec { 0.0 } else { target.1 };
+                s.blur.set(blur_target, f.now, blur_t.0, blur_t.1);
+                animating |= s.opacity.moving(f.now) || (!cfg.low_spec && s.blur.moving(f.now));
+                (cfg.inactive_alpha, s.opacity.value(f.now), if cfg.low_spec { 0.0 } else { s.blur.value(f.now) })
             } else {
                 let rel = active_line.map_or(1, |a| i as isize - a as isize);
                 let past = rel < 0;
@@ -1113,11 +1146,11 @@ impl View {
                     BlurScope::Past => past,
                     BlurScope::Upcoming => !past || reveal > 0.0,
                 };
-                let target = if cfg.blur > 0.0 && blur_on && !sung_now && rel != 0 { (cfg.blur * (1.0 + 0.35 * (dist - 1.0).clamp(0.0, 3.0))).min(9.0) } else { 0.0 };
+                let target = if !cfg.low_spec && cfg.blur > 0.0 && blur_on && !sung_now && rel != 0 { (cfg.blur * (1.0 + 0.35 * (dist - 1.0).clamp(0.0, 3.0))).min(9.0) } else { 0.0 };
                 let s = &mut self.states[i];
                 s.blur.set(target, f.now, 0.35, 0.0);
-                animating |= s.blur.moving(f.now);
-                (dim, 1.0, s.blur.value(f.now))
+                animating |= !cfg.low_spec && s.blur.moving(f.now);
+                (dim, 1.0, if cfg.low_spec { 0.0 } else { s.blur.value(f.now) })
             };
 
             // Line scale: 0.95 at rest, 1 while sung (enter at its start, exit when it ends);
@@ -1805,7 +1838,7 @@ fn paint_words(
             push_quad(&mut m, r, q.uv, color, alpha.as_ref(), &cuts);
             screen_quads.push((r, q.uv, q.letter, q.letters, 1.0));
         }
-        if look.glow > 0.05 && look.glow_alpha >= GLOW_INVISIBLE && !dev_off("glow") {
+        if !cfg.low_spec && look.glow > 0.05 && look.glow_alpha >= GLOW_INVISIBLE && !dev_off("glow") {
             glow.push(GlowJob {
                 key: (key.0, key.1, key.2, wi as u32),
                 quads: screen_quads,

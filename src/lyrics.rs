@@ -25,7 +25,7 @@ const LRCRED_UA: &str = concat!("BitChord/", env!("CARGO_PKG_VERSION"), " (+http
 
 /// One source of lyrics, in the extension's default priority order (its
 /// `PROVIDER_CONFIGS`, without the two YouTube sources).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Provider {
     BLyricsRich,
     UnisonRich,
@@ -130,7 +130,7 @@ impl Provider {
 }
 
 /// How a set of lines is timed, decided from the lines themselves (`deriveSyncType`).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Sync {
     None,
     Line,
@@ -138,7 +138,7 @@ pub enum Sync {
 }
 
 /// A timed piece of a line: a syllable, a word or several words.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Part {
     pub start: i32,
     pub dur: i32,
@@ -147,7 +147,7 @@ pub struct Part {
     pub bg: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub start: i32,
     pub dur: i32,
@@ -171,7 +171,7 @@ impl Line {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Lyrics {
     pub lines: Vec<Line>,
     pub sync: Sync,
@@ -203,7 +203,7 @@ fn derive_sync(lines: &[Line]) -> Sync {
 }
 
 /// Every source that had lyrics for a song, in default priority order.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct LyricsSet {
     pub sources: Vec<Lyrics>,
 }
@@ -220,6 +220,7 @@ pub struct Client {
     http: reqwest::Client,
     jwt_file: PathBuf,
     webview_profile: PathBuf,
+    cache_dir: PathBuf,
     jwt: tokio::sync::Mutex<Option<String>>,
     /// When the Turnstile challenge last failed; it isn't retried for a while, so
     /// every new song doesn't start another WebView2.
@@ -230,6 +231,34 @@ pub struct Client {
 
 const CHALLENGE_RETRY: Duration = Duration::from_secs(15 * 60);
 const RECENT: usize = 8;
+const DISK_CACHE_MAX_FILES: usize = 200;
+
+fn cache_file(dir: &Path, video_id: &str) -> PathBuf {
+    let safe: String = video_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    dir.join(format!("{}.json", if safe.is_empty() { "_" } else { &safe }))
+}
+
+fn trim_disk_cache(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((m.modified().ok()?, e.path()))
+        })
+        .collect();
+    if files.len() <= DISK_CACHE_MAX_FILES {
+        return;
+    }
+    files.sort();
+    let drop_n = files.len() - DISK_CACHE_MAX_FILES;
+    for (_, path) in files.into_iter().take(drop_n) {
+        let _ = std::fs::remove_file(path);
+    }
+}
 
 pub struct Query<'a> {
     pub video_id: &'a str,
@@ -243,20 +272,47 @@ impl Client {
     pub fn new(http: reqwest::Client, data_dir: &Path) -> Self {
         let jwt_file = data_dir.join("lyrics_jwt");
         let cached = std::fs::read_to_string(&jwt_file).ok().filter(|t| jwt_seconds_left(t) > 3600);
+        let cache_dir = data_dir.join("lyrics-cache");
+        let trim_dir = cache_dir.clone();
+        std::thread::spawn(move || trim_disk_cache(&trim_dir));
         Self {
             http,
             jwt_file,
             webview_profile: data_dir.join("webview-lyrics"),
+            cache_dir,
             jwt: tokio::sync::Mutex::new(cached),
             challenge_failed: Default::default(),
             recent: Default::default(),
         }
     }
 
+    pub fn clear_memory_cache(&self) {
+        self.recent.lock().unwrap().clear();
+    }
+
     /// Every source's lyrics for a song: the Better Lyrics stream, Unison and lrc.red, together.
     pub async fn fetch(&self, q: &Query<'_>) -> anyhow::Result<LyricsSet> {
         if let Some((_, l)) = self.recent.lock().unwrap().iter().find(|(id, _)| id == q.video_id) {
             return Ok(l.clone());
+        }
+        let disk_path = cache_file(&self.cache_dir, q.video_id);
+        if let Ok(Some(set)) = tokio::task::spawn_blocking(move || {
+            let raw = std::fs::read(&disk_path).ok()?;
+            let set: LyricsSet = serde_json::from_slice(&raw).ok()?;
+            if set.sources.is_empty() {
+                return None;
+            }
+            let _ = std::fs::File::options().write(true).open(&disk_path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+            Some(set)
+        })
+        .await
+        {
+            let mut recent = self.recent.lock().unwrap();
+            if recent.len() == RECENT {
+                recent.pop_front();
+            }
+            recent.push_back((q.video_id.to_owned(), set.clone()));
+            return Ok(set);
         }
         let (stream, unison, lrcred) = tokio::join!(self.fetch_stream(q), self.fetch_unison(q), self.fetch_lrcred(q));
         let mut sources = Vec::new();
@@ -277,6 +333,16 @@ impl Client {
         }
         sources.sort_by_key(|l| Provider::ALL.iter().position(|p| *p == l.provider));
         let set = LyricsSet { sources };
+        let disk_path = cache_file(&self.cache_dir, q.video_id);
+        let disk_dir = self.cache_dir.clone();
+        let disk_set = set.clone();
+        tokio::task::spawn_blocking(move || {
+            if std::fs::create_dir_all(&disk_dir).is_ok()
+                && let Ok(bytes) = serde_json::to_vec(&disk_set)
+            {
+                let _ = std::fs::write(&disk_path, bytes);
+            }
+        });
         let mut recent = self.recent.lock().unwrap();
         if recent.len() == RECENT {
             recent.pop_front();

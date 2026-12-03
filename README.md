@@ -69,7 +69,7 @@
 
 Download the latest build from [Releases](https://github.com/mhmmdffzz/Solace/releases/latest).
 
-- **Windows** - download `solace-uncontinued-setup-<version>.exe` (or portable ZIP) and run `Solace.exe`.
+- **Windows** - download `solace-setup-<version>.exe` (or portable ZIP) and run `Solace.exe`.
 - **Linux** - download the `.tar.gz` tarball and run `./install.sh` (or run `solace` from the portable archive).
 
 If Windows SmartScreen appears for an unsigned build, choose **More info -> Run anyway**.

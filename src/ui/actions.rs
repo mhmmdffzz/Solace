@@ -34,11 +34,30 @@ impl App {
                     _ => None,
                 };
                 // All of a playlist that's still coming in, in order or shuffled: the rest follows.
+                let shuffled = self.queue.shuffle;
                 let fill = self.page_list().filter(|id| self.receiving(id)).and_then(|id| {
                     let o = self.opened(id).filter(|o| o.c.tracks.len() == tracks.len())?;
-                    Some(QueueFill { id: id.to_owned(), load: o.load, shuffled: o.c.tracks.iter().zip(&tracks).any(|(a, b)| a.id != b.id), ran_out: false })
+                    Some(QueueFill { id: id.to_owned(), load: o.load, shuffled, ran_out: false })
                 });
-                self.play_list_filling(tracks, i, fill);
+                if shuffled && tracks.len() > 1 {
+                    self.play_list_shuffled(tracks, Some(i), fill);
+                } else {
+                    self.play_list_filling(tracks, i, fill);
+                }
+            }
+            Action::PlayShuffled(tracks) => {
+                self.queue_source = match &self.page {
+                    Page::Album(id) => Some(Target::Album(id.clone())),
+                    Page::Playlist(id) => Some(Target::Playlist(id.clone())),
+                    Page::Library(LibTab::Songs) => Some(Target::Playlist(LIKED_MUSIC.into())),
+                    Page::Artist(id) => Some(Target::Artist(id.clone())),
+                    _ => None,
+                };
+                let fill = self.page_list().filter(|id| self.receiving(id)).and_then(|id| {
+                    let o = self.opened(id).filter(|o| o.c.tracks.len() == tracks.len())?;
+                    Some(QueueFill { id: id.to_owned(), load: o.load, shuffled: true, ran_out: false })
+                });
+                self.play_list_shuffled(tracks, None, fill);
             }
             Action::TogglePlay => self.toggle(),
             Action::TransferPick(t) => transfer::use_pick(self, t),
@@ -86,6 +105,12 @@ impl App {
                 self.play_current();
             }
             Action::QueueRemove(i) => self.queue.remove(i),
+            Action::QueueClear => {
+                let removed = self.queue.clear_upcoming();
+                if removed > 0 {
+                    self.toast(format!("Cleared {removed} upcoming song{}", if removed == 1 { "" } else { "s" }));
+                }
+            }
             Action::QueueMove(i, dir) => {
                 self.queue.shift(i, dir);
                 self.prefetch_next();
@@ -298,6 +323,7 @@ impl App {
                 }
                 keys::Cmd::MiniPlayer => self.actions.push(Action::Mini(!self.mini.target())),
                 keys::Cmd::Sidebar if !strip => self.sidebar_collapsed = !self.sidebar_collapsed,
+                keys::Cmd::Shuffle => self.toggle_shuffle(),
                 // Held here but nowhere to go: the mini player has no pages, and a song
                 // with nothing playing has no lyrics or queue to show.
                 _ => {}
