@@ -706,6 +706,7 @@ pub fn refused(app: &App, a: &Action) -> bool {
         | Action::PlayNext(_)
         | Action::Enqueue(_)
         | Action::Radio(_)
+        | Action::PlayPodcast(_)
         | Action::Open(Target::Song(_))
         | Action::QueueJump(_)
         | Action::QueueRemove(_)

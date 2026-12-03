@@ -732,11 +732,9 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         app.actions.push(Action::Seek(s as f32));
     }
     if out.animating {
-        if app.low_spec {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        } else {
-            ui.ctx().request_repaint();
-        }
+        // Keep active synced lyrics smooth at full display refresh even in low-spec mode:
+        // heavy shaders, CPU blur, and CPU glow are already turned off so plain text stays cheap.
+        ui.ctx().request_repaint();
     }
     // The extension's `.autoscroll-resume-button` (YouTube Music's rem is 10 px): a frosted
     // pill under the top edge in the lyrics font at 600, 1.75rem; padding .5rem 1rem;
@@ -765,7 +763,6 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
             // `text-shadow: 0 0 1.5rem var(--blyrics-glow-color)`: a real blur of the letters.
             let glow = match app.lyric_accent {
                 theme::LyricAccent::Theme => crate::preset::paint(&style.glow_color, accent),
-                theme::LyricAccent::WhiteGlow => Color32::WHITE,
                 theme::LyricAccent::AccentGlow | theme::LyricAccent::NeonAccent => accent,
             };
             p.image(tex, glow_rect, uv, theme::with_alpha(glow, hover * shown));
@@ -1035,22 +1032,19 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
 }
 
 fn look_and_lyrics_menu(app: &mut App, ui: &mut Ui) {
-    let presets = crate::preset::all();
-    let cur_idx = presets.iter().position(|p| p.id == app.theme_id).unwrap_or(0);
-    let cur_preset = &presets[cur_idx];
     let open_id = egui::Id::unique("np-look-lyrics-open");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
     {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-        let resp = named(resp, "Look & lyrics").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = named(resp, "Lyric style").on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
         if h > 0.0 {
             ui.painter().rect_filled(rect, 8.0, theme::glass(0.08 * h));
         }
-        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, "Look & lyrics", theme::regular(14.0), theme::text());
+        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, "Lyric style", theme::regular(14.0), theme::text());
         let chev = if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
         widgets::icon_at(ui, pos2(rect.right() - 16.0, rect.center().y), chev, 14.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
-        let g = widgets::galley(ui, &cur_preset.name, theme::regular(12.5), theme::text_dim(), 110.0);
+        let g = widgets::galley(ui, app.lyric_accent.short_label(), theme::regular(12.5), theme::text_dim(), 110.0);
         ui.painter().galley(pos2(rect.right() - 28.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, theme::text_dim());
         if resp.clicked() {
             open = !open;
@@ -1060,59 +1054,12 @@ fn look_and_lyrics_menu(app: &mut App, ui: &mut Ui) {
     if !open {
         return;
     }
-    // 1. Live theme stepper (‹ Name ›) + expandable full preset list with blurb tooltips.
-    let list_id = egui::Id::unique("np-look-theme-list");
-    let mut list_open = ui.ctx().data(|d| d.get_temp::<bool>(list_id).unwrap_or(false));
+    // 1. Live accent color dots (Song, Theme, System, Pure White, + 6 Solace swatches).
     {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        ui.painter().text(pos2(row.left() + 18.0, row.center().y), egui::Align2::LEFT_CENTER, "Theme", theme::regular(12.5), theme::text_dim());
-        let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        sub.spacing_mut().item_spacing.x = 2.0;
-        if mini_icon(&mut sub, icon::CHEVRON_RIGHT, "Next theme", true).clicked() {
-            let next = (cur_idx + 1) % presets.len();
-            app.theme_id = presets[next].id.clone();
-            app.chrome_applied = None;
-        }
-        let name_btn = mini_text(&mut sub, &cur_preset.name, list_open, &cur_preset.blurb);
-        if name_btn.clicked() {
-            list_open = !list_open;
-            ui.ctx().data_mut(|d| d.insert_temp(list_id, list_open));
-        }
-        if mini_icon(&mut sub, icon::CHEVRON_LEFT, "Previous theme", true).clicked() {
-            let prev = (cur_idx + presets.len() - 1) % presets.len();
-            app.theme_id = presets[prev].id.clone();
-            app.chrome_applied = None;
-        }
-    }
-    if list_open {
-        egui::ScrollArea::vertical().id_salt("np-look-themes-scroll").max_height(170.0).show(ui, |ui| {
-            for p in presets {
-                let on = p.id == app.theme_id;
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-                let resp = named(resp, &p.name).on_hover_text(&p.blurb).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-                if h > 0.0 || on {
-                    ui.painter().rect_filled(rect, 7.0, theme::glass(0.05 * on as u8 as f32 + 0.08 * h));
-                }
-                let font = if on { theme::semibold(12.5) } else { theme::regular(12.5) };
-                ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), egui::Align2::LEFT_CENTER, &p.name, font, theme::text());
-                if on {
-                    widgets::icon_at(ui, pos2(rect.right() - 14.0, rect.center().y), icon::CHECK, 13.0, app.accent_color());
-                }
-                if resp.clicked() {
-                    app.theme_id = p.id.clone();
-                    app.chrome_applied = None;
-                    ui.ctx().data_mut(|d| d.insert_temp(list_id, false));
-                }
-            }
-        });
-    }
-    // 2. Live accent color dots (Song, Theme, System, + 6 Solace swatches).
-    {
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        ui.painter().text(pos2(row.left() + 18.0, row.center().y), egui::Align2::LEFT_CENTER, "Accent", theme::regular(12.5), theme::text_dim());
-        let dots_left = row.left() + 72.0;
-        let step = ((row.right() - 12.0 - dots_left) / theme::ACCENT_CHOICES.len() as f32).clamp(18.0, 22.0);
+        ui.painter().text(pos2(row.left() + 16.0, row.center().y), egui::Align2::LEFT_CENTER, "Accent", theme::regular(12.5), theme::text_dim());
+        let dots_left = row.left() + 66.0;
+        let step = ((row.right() - 10.0 - dots_left) / theme::ACCENT_CHOICES.len() as f32).clamp(16.0, 20.0);
         for (i, &(key, label)) in theme::ACCENT_CHOICES.iter().enumerate() {
             let swatch = match key {
                 "song" => app.accent,
@@ -1121,27 +1068,28 @@ fn look_and_lyrics_menu(app: &mut App, ui: &mut Ui) {
                 hex => crate::preset::hex(hex).unwrap_or(app.accent),
             };
             let selected = app.accent_mode == key || (app.accent_mode.is_empty() && key == "song");
-            let c = pos2(dots_left + i as f32 * step + 8.0, row.center().y);
-            let dot_r = Rect::from_center_size(c, Vec2::splat(18.0));
+            let c = pos2(dots_left + i as f32 * step + 7.0, row.center().y);
+            let dot_r = Rect::from_center_size(c, Vec2::splat(16.0));
             let resp = ui.interact(dot_r, ui.scope_id().with(("np-accent-dot", key)), Sense::click());
             let resp = named(resp, label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let r = if selected || resp.hovered() { 7.0 } else { 6.0 };
+            let r = if selected || resp.hovered() { 6.5 } else { 5.5 };
             ui.painter().circle_filled(c, r, swatch);
             if selected {
-                ui.painter().circle_stroke(c, r + 2.0, egui::Stroke::new(1.5, Color32::WHITE));
+                let ring = if key == "#ffffff" { theme::shade(0.65) } else { Color32::WHITE };
+                ui.painter().circle_stroke(c, r + 1.8, egui::Stroke::new(1.5, ring));
             } else {
-                ui.painter().circle_stroke(c, r, egui::Stroke::new(1.0, theme::glass(0.25)));
+                ui.painter().circle_stroke(c, r, egui::Stroke::new(1.0, theme::glass(0.28)));
             }
             if resp.clicked() {
                 app.accent_mode = key.to_owned();
             }
         }
     }
-    // 3. Live Lyric accent mode chips (Default / White / Glow / Neon).
+    // 2. Live Lyric accent mode chips (Default / Glow / Neon).
     {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let inner = row.shrink2(vec2(14.0, 4.0));
-        let gap = 5.0;
+        let gap = 6.0;
         let n = theme::LyricAccent::ALL.len() as f32;
         let chip_w = (inner.width() - gap * (n - 1.0)) / n;
         let accent = app.accent_color();

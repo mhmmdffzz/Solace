@@ -236,13 +236,6 @@ impl Cfg {
         let mut glow_rem = if css.is_some() { 0.8 } else { 0.8 * (1.0 + glow) };
         match lyric_accent {
             theme::LyricAccent::Theme => {}
-            theme::LyricAccent::WhiteGlow => {
-                active = Color32::WHITE;
-                glow_col = Color32::WHITE;
-                glow_alpha = glow_alpha.max(0.55);
-                long_glow_alpha = long_glow_alpha.max(0.78);
-                glow_rem = glow_rem.max(0.95);
-            }
             theme::LyricAccent::AccentGlow => {
                 active = if low_spec { theme::lerp_color(Color32::WHITE, accent, 0.32) } else { Color32::WHITE };
                 glow_col = accent;

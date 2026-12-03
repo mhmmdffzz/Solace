@@ -305,6 +305,9 @@ impl App {
         self.upgrading_quality = false;
         self.upgrade_asked = false;
         let shown = carried.clone().unwrap_or_else(|| track.clone());
+        if report {
+            self.record_recent(&shown);
+        }
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
         // on); going back or picking a song cuts over.
@@ -357,7 +360,7 @@ impl App {
     /// Keep the queue topped up so autoplay never stalls at the end; a playlist still
     /// coming in or repeating goes first.
     pub(super) fn top_up(&mut self) {
-        if self.autoplay && self.queue.repeat == Repeat::Off && !self.radio_pending && !self.jam.follows() && self.queue.fill.is_none() && self.queue.at_end()
+        if self.autoplay && !self.suppress_autoplay && self.queue.repeat == Repeat::Off && !self.radio_pending && !self.jam.follows() && self.queue.fill.is_none() && self.queue.at_end()
             && let Some(t) = self.current().cloned()
         {
             self.radio_pending = true;

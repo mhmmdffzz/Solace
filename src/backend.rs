@@ -25,6 +25,8 @@ pub enum Req {
     MoreQuickPicks(String),
     Explore(Vec<String>),
     Search(String),
+    /// On-demand podcast episode search (only fired when user selects Podcasts tab).
+    SearchPodcasts(String),
     /// Suggestions for a query; `round` comes back with them, so stale ones can be dropped.
     Suggest { query: String, round: u64 },
     /// Remove a past search (its token) from the account's history.
@@ -111,6 +113,7 @@ impl Req {
             Req::MoreQuickPicks(_) => "Loading more picks",
             Req::Explore(_) => "Loading new",
             Req::Search(_) => "Search",
+            Req::SearchPodcasts(_) => "Searching podcasts",
             Req::Suggest { .. } => "Suggest",
             Req::ForgetSearch(_) => "Removing the search",
             Req::Album { .. } => "Loading album",
@@ -274,6 +277,7 @@ pub enum Resp {
     QuickPicksMore { seed: String, tracks: Vec<Track> },
     Explore(Explore),
     Search(SearchResults),
+    SearchPodcasts { query: String, episodes: Vec<Track> },
     Suggest { query: String, round: u64, terms: Vec<ytm::Suggestion> },
     /// An album or playlist; `more`: the rest of its songs follow in `CollectionMore`.
     Collection { load: u64, c: Collection, more: bool },
@@ -764,6 +768,7 @@ impl Backend {
                 }
                 Req::Explore(preferred_artists) => self.explore(&preferred_artists, me).await?,
                 Req::Search(query) => self.search(query, me).await?,
+                Req::SearchPodcasts(query) => self.search_podcasts(query, me).await?,
                 Req::Suggest { query, round } => {
                     let terms = ytm::suggestions(api, &query, me).await?.into_iter().take(8).collect();
                     Resp::Suggest { query, round, terms }
@@ -969,22 +974,17 @@ impl Backend {
         }))
     }
 
-    /// Songs, videos, podcast episodes, albums, artists and playlists for a search,
-    /// asked at once. Only the songs must arrive.
+    /// Pure music search: songs, albums, artists and playlists asked in parallel.
+    /// Videos and podcast episodes are excluded here; podcasts load on-demand via `SearchPodcasts`.
     async fn search(&self, query: String, me: bool) -> anyhow::Result<Resp> {
         let api = &*self.api;
-        let (t, v, ep, al, ar, pl) = tokio::join!(
+        let (t, al, ar, pl) = tokio::join!(
             ytm::search_songs(api, &query, me),
-            ytm::search_tracks(api, &query, ytm::Filter::Videos, me),
-            ytm::search_tracks(api, &query, ytm::Filter::Episodes, me),
             ytm::search_cards(api, &query, ytm::Filter::Albums, me),
             ytm::search_cards(api, &query, ytm::Filter::Artists, me),
             ytm::search_cards(api, &query, ytm::Filter::Playlists, me),
         );
-        // Songs, videos and episodes, each already in YouTube's own relevance order,
-        // woven together: a video or a podcast episode earns its place among the songs
-        // instead of waiting below all of them.
-        let tracks = weave(vec![t?, v.unwrap_or_default(), ep.unwrap_or_default()]);
+        let tracks = weave(vec![t?]);
         Ok(Resp::Search(SearchResults {
             tracks,
             albums: al.unwrap_or_default(),
@@ -992,6 +992,12 @@ impl Backend {
             playlists: pl.unwrap_or_default(),
             query,
         }))
+    }
+
+    /// On-demand podcast episode search, requested only when the user opens the Podcasts tab.
+    async fn search_podcasts(&self, query: String, me: bool) -> anyhow::Result<Resp> {
+        let episodes = ytm::search_tracks(&self.api, &query, ytm::Filter::Episodes, me).await?;
+        Ok(Resp::SearchPodcasts { query, episodes })
     }
 
     /// Saved playlists and albums.

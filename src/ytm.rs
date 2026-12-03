@@ -77,8 +77,15 @@ async fn search_as(api: &Api, query: &str, filter: Filter, auth: bool) -> anyhow
 }
 
 /// `auth`: as the signed-in account, which adds the query to its search history.
+/// Pure music songs only: drops videos, Shorts and podcast episodes that YouTube may slip in.
 pub async fn search_songs(api: &Api, query: &str, auth: bool) -> anyhow::Result<Vec<Track>> {
-    search_tracks(api, query, Filter::Songs, auth).await
+    Ok(search_as(api, query, Filter::Songs, auth)
+        .await?
+        .iter()
+        .filter(|i| !is_video(i) && !is_podcast(i))
+        .filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"]))
+        .filter(|t| !is_short_title(&t.title))
+        .collect())
 }
 
 /// Song, video or episode rows under any filter.
@@ -723,6 +730,7 @@ fn parse_server_queue(v: &Value) -> Option<ServerQueue> {
 
 /// A radio page's tracks, each with whether it's a video (`is_video`).
 /// When YouTube wraps a music video with its official song counterpart (ATV), prefer the song.
+/// Podcast episodes and YouTube Shorts are always dropped so music radio stays pure music.
 fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
     let tracks = arr(&panel["contents"])
         .iter()
@@ -740,7 +748,14 @@ fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
             } else {
                 primary
             };
-            Some((panel_item(r)?, is_video(r)))
+            if is_podcast(r) {
+                return None;
+            }
+            let track = panel_item(r)?;
+            if is_short_title(&track.title) {
+                return None;
+            }
+            Some((track, is_video(r)))
         })
         .collect();
     let token = panel["continuations"][0]["nextRadioContinuationData"]["continuation"].as_str().map(str::to_owned);
@@ -1253,9 +1268,13 @@ fn shelf(s: &Value) -> Option<Shelf> {
     }
     let h = &r["header"]["musicCarouselShelfBasicHeaderRenderer"];
     let title = text(&h["title"])?;
+    let title_lower = title.to_lowercase();
+    if title_lower.contains("podcast") || title_lower.contains("episode") {
+        return None;
+    }
     let strapline = text(&h["strapline"]);
     let strap_thumb = thumbs(&h["thumbnail"]["musicThumbnailRenderer"]).into_iter().next().map(|t| t.url);
-    let items: Vec<&Value> = arr(&r["contents"]).iter().filter(|i| !is_video(i)).collect();
+    let items: Vec<&Value> = arr(&r["contents"]).iter().filter(|i| !is_video(i) && !is_podcast(i)).collect();
     let kind = if items.iter().any(|i| !i["musicResponsiveListItemRenderer"].is_null()) {
         let tracks: Vec<Track> = items.iter().filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"])).collect();
         let rows = r["numItemsPerColumn"].as_str().and_then(|n| n.parse().ok()).unwrap_or(4);
@@ -1337,6 +1356,39 @@ fn is_video(item: &Value) -> bool {
     let (two, row) = (&item["musicTwoRowItemRenderer"], &item["musicResponsiveListItemRenderer"]);
     let own = [&two["navigationEndpoint"], &row["overlay"], &row["flexColumns"][0], &item["navigationEndpoint"]];
     matches!(video_type(&own), Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"))
+}
+
+/// Podcast episodes or podcast show items, which must never leak into music feeds, search,
+/// or radio autoplay.
+fn is_podcast(item: &Value) -> bool {
+    fn has_marker(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => {
+                if m.get("musicVideoType").and_then(Value::as_str) == Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE") {
+                    return true;
+                }
+                if m.get("pageType").and_then(Value::as_str).is_some_and(|p| {
+                    matches!(p, "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" | "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE")
+                        || p.contains("PODCAST")
+                }) {
+                    return true;
+                }
+                if m.get("browseId").and_then(Value::as_str).is_some_and(|id| id.starts_with("MPSP") || id.starts_with("MPED")) {
+                    return true;
+                }
+                m.values().any(has_marker)
+            }
+            Value::Array(a) => a.iter().any(has_marker),
+            _ => false,
+        }
+    }
+    has_marker(item)
+}
+
+/// YouTube Shorts clips tagged in the title.
+fn is_short_title(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower.contains("#shorts") || lower.contains("#short ") || lower.ends_with("#short")
 }
 
 /// The first `musicVideoType` under these parts of an item.
@@ -2048,6 +2100,24 @@ mod tests {
         assert!(!row("MUSIC_VIDEO_TYPE_ATV"));
         // User uploads and covers have no song version to look for.
         assert!(!row("MUSIC_VIDEO_TYPE_UGC"));
+    }
+
+    #[test]
+    fn podcast_and_shorts_dropped_from_radio() {
+        let item = |id: &str, title: &str, kind: &str| {
+            json!({"playlistPanelVideoRenderer": {"videoId": id, "title": {"runs": [{"text": title}]}, "lengthText": {"runs": [{"text": "3:10"}]},
+                "longBylineText": {"runs": [{"text": "Artist"}]},
+                "navigationEndpoint": {"watchEndpoint": {"videoId": id, "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": kind}}}}}})
+        };
+        let panel = json!({"contents": [
+            item("song1", "Dynamite", "MUSIC_VIDEO_TYPE_ATV"),
+            item("pod1", "Tech Podcast Ep 1", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"),
+            item("short1", "jimin #bts #shorts #dance", "MUSIC_VIDEO_TYPE_UGC"),
+            item("song2", "My Time", "MUSIC_VIDEO_TYPE_ATV"),
+        ]});
+        let (items, _) = panel_page(&panel);
+        let ids: Vec<&str> = items.iter().map(|(t, _)| t.id.as_str()).collect();
+        assert_eq!(ids, ["song1", "song2"]);
     }
 
     /// A signed-out search for the songs of a few music videos. Run alone:

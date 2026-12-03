@@ -87,6 +87,33 @@ pub enum NpTab {
     Art,
 }
 
+/// Filter tabs under the Search box: default `All` is pure music, `Podcasts` loads on-demand.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchTab {
+    #[default]
+    All,
+    Songs,
+    Artists,
+    Albums,
+    Playlists,
+    Podcasts,
+}
+
+impl SearchTab {
+    pub const ALL: [Self; 6] = [Self::All, Self::Songs, Self::Artists, Self::Albums, Self::Playlists, Self::Podcasts];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Songs => "Songs",
+            Self::Artists => "Artists",
+            Self::Albums => "Albums",
+            Self::Playlists => "Playlists",
+            Self::Podcasts => "Podcasts",
+        }
+    }
+}
+
 /// User intents collected while drawing; applied after the frame's UI pass.
 pub enum Action {
     Play(Vec<Track>, usize),
@@ -98,6 +125,8 @@ pub enum Action {
     PlayNext(Track),
     Enqueue(Track),
     Radio(Track),
+    /// Play a podcast episode on its own without triggering music radio autoplay.
+    PlayPodcast(Track),
     Go(Page),
     QueueJump(usize),
     QueueRemove(usize),
@@ -333,6 +362,14 @@ pub struct App {
     home_loading: bool,
     explore: Option<Explore>,
     search: Option<SearchResults>,
+    search_tab: SearchTab,
+    /// On-demand podcast episode search results for `(query, episodes)`.
+    search_podcasts: Option<(String, Vec<Track>)>,
+    search_podcasts_loading: bool,
+    /// Local recently played music tracks (newest first, persisted to `recent.json`).
+    recent_tracks: Vec<Track>,
+    /// True while playing an isolated podcast episode so music radio autoplay stays off.
+    suppress_autoplay: bool,
     /// Albums and playlists opened lately, so going back to one shows it at once (and
     /// refreshes it quietly), and their loads under way.
     lists: Lists,
@@ -668,6 +705,10 @@ impl App {
         if let Some(d) = &discord {
             d.set_prefs(discord_prefs.clone());
         }
+        let recent_tracks: Vec<Track> = std::fs::read_to_string(backend.data_dir().join("recent.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let mut app = Self {
             backend,
             audio,
@@ -709,6 +750,11 @@ impl App {
             home_loading: true,
             explore: None,
             search: None,
+            search_tab: SearchTab::All,
+            search_podcasts: None,
+            search_podcasts_loading: false,
+            recent_tracks,
+            suppress_autoplay: false,
             lists: Lists::default(),
             artist: None,
             library: None,
@@ -1288,10 +1334,36 @@ impl App {
         }
     }
 
-    /// Whether pages draw light: the default Solace look and Solace Glass follow
-    /// Settings › Appearance › Mode.
-    fn light_pages(&self, ctx: &egui::Context) -> bool {
-        matches!(self.look().id.as_str(), crate::preset::DEFAULT_ID | "solace-glass") && self.appearance.is_light(ctx)
+    /// Solace stays consistently dark across all themes so album art and frosted glass
+    /// always keep crisp contrast without harsh glare.
+    fn light_pages(&self, _ctx: &egui::Context) -> bool {
+        false
+    }
+
+    /// Record a played music track into local Recently Played (`recent.json`, max 30 unique).
+    pub(super) fn record_recent(&mut self, track: &Track) {
+        if self.suppress_autoplay || track.id.is_empty() {
+            return;
+        }
+        self.recent_tracks.retain(|t| t.id != track.id);
+        self.recent_tracks.insert(0, track.clone());
+        self.recent_tracks.truncate(30);
+        let path = self.backend.data_dir().join("recent.json");
+        if let Ok(json) = serde_json::to_string(&self.recent_tracks) {
+            std::thread::spawn(move || {
+                let _ = std::fs::write(path, json);
+            });
+        }
+    }
+
+    /// Clear local Recently Played history.
+    pub(super) fn clear_recent(&mut self) {
+        self.recent_tracks.clear();
+        let path = self.backend.data_dir().join("recent.json");
+        std::thread::spawn(move || {
+            let _ = std::fs::remove_file(path);
+        });
+        self.toast("Cleared recently played");
     }
 
     /// The active theme preset. Synced once per frame (`sync_look`), so this is a plain
@@ -1432,10 +1504,10 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 400 } else { 200 }));
             }
         } else if self.np_open && playing && !self.mini.busy() {
-            ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 50 } else { 33 }));
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if playing && self.mini.showing() && self.mini.lyrics {
-            // The band's line lights word by word; four frames a second reads as a lag.
-            ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 50 } else { 33 }));
+            // The band's line lights word by word; keep smooth even in low-spec mode.
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if playing && widgets::equalizer_shown(ctx) {
             // The playing row's bars need a steady rate to read as smooth (lighter in low-spec).
             ctx.request_repaint_after(Duration::from_millis(if self.low_spec { 50 } else { 16 }));
@@ -1540,8 +1612,12 @@ impl eframe::App for App {
             };
             // The sidebar first, so it runs the window's full height: the player floats
             // over the main section only, and the page content scrolls under it.
+            // Floating cards add outer margin (10+4) + inner margin (12+12) = 38 vs normal 28,
+            // so widen the floating panel by +10 pt to keep the inner rail exactly 48 pt wide
+            // and icons (ICON_X = 24 pt) dead-centred.
+            let float_extra = if matches!(app_style.sidebar, SidebarStyle::Floating) { 10.0 } else { 0.0 };
             egui::Panel::left("nav").resizable(false)
-                .exact_size(shell::SIDEBAR_W - (shell::SIDEBAR_W - shell::RAIL_W) * shell::sidebar_collapse(self, &ctx))
+                .exact_size(shell::SIDEBAR_W + float_extra - (shell::SIDEBAR_W - shell::RAIL_W) * shell::sidebar_collapse(self, &ctx))
                 .frame(side_frame)
                 .show_separator_line(false)
                 .show(ui, |ui| shell::sidebar(self, ui));

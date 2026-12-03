@@ -213,9 +213,12 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     const ICON_X: f32 = 24.0;
     if app.look().id == "solace-glass" {
         let r = ui.max_rect().expand2(vec2(12.0, 14.0));
-        let sheen = Rect::from_min_max(r.min, pos2(r.max.x, (r.min.y + 72.0).min(r.max.y)));
-        vgradient(ui.painter(), sheen, theme::glass(if theme::light() { 0.14 } else { 0.08 }), Color32::TRANSPARENT);
-        ui.painter().hline(r.x_range().shrink(18.0), r.top() + 1.0, egui::Stroke::new(1.0, theme::glass(if theme::light() { 0.26 } else { 0.24 })));
+        let rad = theme::panel_radius().max(12) as f32;
+        ui.painter().rect_filled(r, rad, theme::with_alpha(app.accent_color(), 0.045));
+        ui.painter().rect_stroke(r.shrink(1.0), rad - 1.0, egui::Stroke::new(1.0, theme::glass(0.09)), egui::StrokeKind::Inside);
+        if r.width() > 40.0 {
+            ui.painter().hline(r.x_range().shrink(rad), r.top() + 1.0, egui::Stroke::new(1.0, theme::glass(0.28)));
+        }
     }
     let t = sidebar_collapse(app, ui.ctx());
     let collapsed = app.sidebar_collapsed;
@@ -553,7 +556,7 @@ pub fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
     let edit = ui.put(
         inner,
         egui::TextEdit::singleline(&mut app.search_text)
-            .hint_text(egui::RichText::new("Search songs, albums, artists, podcasts").color(theme::text_faint()))
+            .hint_text(egui::RichText::new("Search songs, albums, artists").color(theme::text_faint()))
             .font(theme::regular(15.0))
             .frame(egui::Frame::NONE)
             .align(egui::Align2::LEFT_CENTER)
@@ -750,18 +753,24 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     let cap = Rect::from_min_size(pos2(full.center().x - w / 2.0, full.bottom() - 16.0 - H), vec2(w, H));
     let ctx = ui.ctx().clone();
     widgets::soft_shadow(ui, cap, H / 2.0, 20.0, 0.45);
-    // Frosted: the page's colours show through a milky pane, with a lit top half and
-    // a bright rim standing in for the blur egui can't do.
+    // Frosted capsule: Solace Glass renders as a genuinely translucent liquid-glass pill
+    // tinted softly by the cover/accent, while keeping every highlight strictly inside the
+    // full `H / 2.0` pill contour (no clamped half-rect corners).
     let is_glass = app.look().id == "solace-glass";
-    let panel_a = if is_glass { if theme::light() { 0.72 } else { 0.76 } } else { 0.88 };
-    let top_a = if is_glass { if theme::light() { 0.12 } else { 0.11 } } else { 0.07 };
-    let stroke_a = if is_glass { if theme::light() { 0.20 } else { 0.26 } } else { 0.20 };
-    let rim_a = if is_glass { if theme::light() { 0.28 } else { 0.34 } } else { 0.24 };
-    ui.painter().rect_filled(cap, H / 2.0, theme::panel(panel_a));
-    let top = Rect::from_min_max(cap.min, pos2(cap.max.x, cap.min.y + H * 0.55));
-    ui.painter().rect_filled(top, egui::CornerRadius { nw: 28, ne: 28, sw: 0, se: 0 }, theme::glass(top_a));
-    ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(stroke_a)), egui::StrokeKind::Inside);
-    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, theme::glass(rim_a)));
+    let accent_tint = app.accent_color();
+    if is_glass {
+        ui.painter().rect_filled(cap, H / 2.0, theme::panel(0.42));
+        ui.painter().rect_filled(cap, H / 2.0, theme::with_alpha(accent_tint, 0.08));
+        ui.painter().rect_filled(cap, H / 2.0, theme::glass(0.07));
+        ui.painter().rect_stroke(cap.shrink(1.0), H / 2.0 - 1.0, egui::Stroke::new(1.0, theme::glass(0.11)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(0.28)), egui::StrokeKind::Inside);
+        ui.painter().hline(cap.x_range().shrink(28.0), cap.top() + 1.0, egui::Stroke::new(1.0, theme::glass(0.36)));
+    } else {
+        ui.painter().rect_filled(cap, H / 2.0, theme::panel(0.86));
+        ui.painter().rect_filled(cap, H / 2.0, theme::glass(0.04));
+        ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(0.20)), egui::StrokeKind::Inside);
+        ui.painter().hline(cap.x_range().shrink(28.0), cap.top() + 1.0, egui::Stroke::new(1.0, theme::glass(0.24)));
+    }
 
     let status = app.audio.status.clone();
     // An Automix handoff keeps the outgoing song on this strip until the next one is

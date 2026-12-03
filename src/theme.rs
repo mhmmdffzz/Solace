@@ -26,6 +26,7 @@ pub const ACCENT_CHOICES: &[(&str, &str)] = &[
     ("song", "Song color"),
     ("theme", "Theme default"),
     ("system", "System"),
+    ("#ffffff", "Pure White"),
     ("#a5b4fc", "Solace Silver"),
     ("#60a5fa", "Ocean Blue"),
     ("#34d399", "Emerald"),
@@ -39,18 +40,16 @@ pub const ACCENT_CHOICES: &[(&str, &str)] = &[
 pub enum LyricAccent {
     #[default]
     Theme,
-    WhiteGlow,
     AccentGlow,
     NeonAccent,
 }
 
 impl LyricAccent {
-    pub const ALL: [Self; 4] = [Self::Theme, Self::WhiteGlow, Self::AccentGlow, Self::NeonAccent];
+    pub const ALL: [Self; 3] = [Self::Theme, Self::AccentGlow, Self::NeonAccent];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Theme => "Theme default",
-            Self::WhiteGlow => "White glow",
             Self::AccentGlow => "Accent glow",
             Self::NeonAccent => "Neon accent",
         }
@@ -59,7 +58,6 @@ impl LyricAccent {
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Theme => "Default",
-            Self::WhiteGlow => "White",
             Self::AccentGlow => "Glow",
             Self::NeonAccent => "Neon",
         }
@@ -68,14 +66,17 @@ impl LyricAccent {
     pub fn key(self) -> &'static str {
         match self {
             Self::Theme => "theme",
-            Self::WhiteGlow => "white",
             Self::AccentGlow => "glow",
             Self::NeonAccent => "neon",
         }
     }
 
     pub fn from_key(s: &str) -> Self {
-        Self::ALL.into_iter().find(|a| a.key() == s).unwrap_or_default()
+        match s {
+            "white" | "glow" => Self::AccentGlow,
+            "neon" => Self::NeonAccent,
+            _ => Self::Theme,
+        }
     }
 }
 

@@ -218,6 +218,10 @@ impl App {
                 self.search = Some(r);
                 self.loading = false;
             }
+            Resp::SearchPodcasts { query, episodes } => {
+                self.search_podcasts = Some((query, episodes));
+                self.search_podcasts_loading = false;
+            }
             Resp::SearchForgotten => {
                 // Replies dropped meanwhile left the list behind what's typed: ask again.
                 self.forgets_pending = self.forgets_pending.saturating_sub(1);
@@ -698,6 +702,7 @@ impl App {
         self.loading = false;
         self.home_loading = false;
         self.radio_pending = false;
+        self.search_podcasts_loading = false;
         if let Some(h) = &mut self.home {
             h.loading_more = None;
             h.picks_loading = false;

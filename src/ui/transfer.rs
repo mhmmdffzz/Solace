@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use egui::{Align2, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 
-use super::pages::{page_title, section_label, setting_row, settings_card};
+use super::pages::{page_title, setting_row, settings_card};
 use super::widgets::{self, icon_at, named, paint_cover, pill, text_at};
 use super::{Action, App, LibTab, Page};
 use crate::model::{Target, Thumb, Track as YtTrack};
@@ -1400,23 +1400,25 @@ fn failed(app: &mut App, ui: &mut Ui, e: &str) {
 pub fn settings_section(app: &mut App, ui: &mut Ui) {
     let xfer = app.transfer.clone();
     xfer.ensure_account(&app.backend);
-    section_label(ui, "Import", None);
     let account = xfer.account.lock().unwrap().clone();
     let mut open = false;
-    settings_card(ui, |ui| {
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 78.0), Sense::hover());
-        let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - 22.0), vec2(44.0, 44.0));
-        badge(ui, b);
-        let x = b.right() + 16.0;
-        let tw = rect.right() - x - 120.0;
-        ui.painter().text(pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, "Transfer from Spotify", theme::semibold(14.5), theme::text());
-        let g = widgets::galley_wrapped(ui, "Copy your Liked Songs or any playlist into YouTube Music. It runs in the background, so you can keep listening.", theme::regular(12.5), theme::text_dim(), tw, 2);
-        ui.painter().galley(pos2(x, rect.center().y + 2.0), g, theme::text_dim());
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        open = pill(&mut child, "Open", None, true).clicked();
-        super::pages::divider(ui);
-        spotify_account_row(app, ui, &account, false);
+    let keywords = "import transfer spotify liked songs playlist migrate";
+    super::pages::settings_collapsible(ui, "import", "Import", "Transfer playlists from Spotify into YouTube Music", keywords, |ui| {
+        settings_card(ui, |ui| {
+            let w = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(vec2(w, 78.0), Sense::hover());
+            let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - 22.0), vec2(44.0, 44.0));
+            badge(ui, b);
+            let x = b.right() + 16.0;
+            let tw = rect.right() - x - 120.0;
+            ui.painter().text(pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, "Transfer from Spotify", theme::semibold(14.5), theme::text());
+            let g = widgets::galley_wrapped(ui, "Copy your Liked Songs or any playlist into YouTube Music. It runs in the background, so you can keep listening.", theme::regular(12.5), theme::text_dim(), tw, 2);
+            ui.painter().galley(pos2(x, rect.center().y + 2.0), g, theme::text_dim());
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            open = pill(&mut child, "Open", None, true).clicked();
+            super::pages::divider(ui);
+            spotify_account_row(app, ui, &account, false);
+        });
     });
     if open {
         app.actions.push(Action::Go(Page::Transfer));

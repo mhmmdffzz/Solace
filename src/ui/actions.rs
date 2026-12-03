@@ -25,6 +25,7 @@ impl App {
                 self.toggle()
             }
             Action::Play(tracks, i) => {
+                self.suppress_autoplay = false;
                 // Play buttons and rows live on the page they play from.
                 self.queue_source = match &self.page {
                     Page::Album(id) => Some(Target::Album(id.clone())),
@@ -46,6 +47,7 @@ impl App {
                 }
             }
             Action::PlayShuffled(tracks) => {
+                self.suppress_autoplay = false;
                 self.queue_source = match &self.page {
                     Page::Album(id) => Some(Target::Album(id.clone())),
                     Page::Playlist(id) => Some(Target::Playlist(id.clone())),
@@ -64,6 +66,7 @@ impl App {
             // Kept already: at once. A playlist that isn't starts with its first page.
             Action::PlayCollection(Target::Album(id) | Target::Playlist(id), shuffle) if self.opened(&id).is_some() => self.play_opened(id, shuffle),
             Action::PlayCollection(target, shuffle) => {
+                self.suppress_autoplay = false;
                 self.toast("Starting playback…");
                 self.play_pending = Some((target.clone(), shuffle));
                 match target {
@@ -72,12 +75,18 @@ impl App {
                 }
             }
             Action::Open(Target::Song(t)) | Action::Radio(t) => {
+                self.suppress_autoplay = false;
                 self.queue_source = None;
                 self.play_list(vec![t.clone()], 0);
                 if !self.radio_pending {
                     self.radio_pending = true;
                     self.backend.request(Req::Radio { song_of: self.song_of(&t), seed: t.id });
                 }
+            }
+            Action::PlayPodcast(t) => {
+                self.suppress_autoplay = true;
+                self.queue_source = None;
+                self.play_list(vec![t], 0);
             }
             Action::Open(Target::Album(id)) => self.go(Page::Album(id)),
             Action::Open(Target::Playlist(id)) => self.go(Page::Playlist(id)),
