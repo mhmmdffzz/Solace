@@ -2077,8 +2077,12 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         .iter()
         .find(|(k, _)| *k == app.accent_mode)
         .map_or("Song color", |(_, l)| *l);
-    let summary = format!("{preset_name} · {accent_label}");
-    let keywords = "appearance theme solace glass midnight apple music recover accent color pure white animated background pulse music animated artwork font hidden playlists stats for nerds artist pages signature service";
+    let summary = if app.np_stage == theme::NowPlayingStage::Theme {
+        format!("{preset_name} · {accent_label}")
+    } else {
+        format!("{preset_name} · {} · {accent_label}", app.np_stage.short_label())
+    };
+    let keywords = "appearance theme solace glass midnight apple music stage now playing recover burn vinyl spinning record hero modern player youtube tv eblp even better lyrics plus focus opacity karaoke accent color pure white animated background pulse music animated artwork font hidden playlists stats for nerds artist pages signature service";
     settings_collapsible(ui, "appearance", "Appearance", &summary, keywords, |ui| {
     settings_card(ui, |ui| {
         let current_preset = crate::preset::get(&app.theme_id);
@@ -2092,6 +2096,9 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                     ui.add_space(4.0);
                     for preset in crate::preset::all() {
+                        if theme::is_hidden_app_theme(&preset.id) && preset.id != app.theme_id {
+                            continue;
+                        }
                         let on = preset.id == app.theme_id;
                         let r = option_row(ui, &preset.name, on).on_hover_text(&preset.blurb);
                         if on && just_opened {
@@ -2109,6 +2116,27 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         if let Some(id) = theme_pick {
             app.theme_id = id;
             app.chrome_applied = None;
+        }
+        divider(ui);
+        let current_stage = app.np_stage;
+        let mut stage_pick: Option<theme::NowPlayingStage> = None;
+        setting_row(ui, "Now Playing stage", Some(current_stage.blurb()), |ui| {
+            let btn = dropdown_button(ui, current_stage.label(), 200.0, "Now Playing stage");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(220.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for stage in theme::NowPlayingStage::ALL {
+                    if option_row(ui, stage.label(), stage == current_stage).on_hover_text(stage.blurb()).clicked() {
+                        stage_pick = Some(stage);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        if let Some(stage) = stage_pick {
+            app.np_stage = stage;
         }
         divider(ui);
         let current_accent = theme::ACCENT_CHOICES

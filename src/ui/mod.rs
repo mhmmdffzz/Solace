@@ -472,6 +472,8 @@ pub struct App {
     accent: Color32,
     /// Selected theme preset (see `preset.rs`).
     theme_id: String,
+    /// Independent Now Playing stage (background/cover/lyrics override).
+    np_stage: theme::NowPlayingStage,
     /// Independent accent override: "song", "theme", "system", or "#rrggbb".
     accent_mode: String,
     /// Active synced lyric highlight and glow mode independent from the theme preset.
@@ -709,6 +711,19 @@ impl App {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let raw_theme = std::env::var("YTM_THEME")
+            .ok()
+            .or_else(|| get("theme"))
+            .filter(|id| crate::preset::all().iter().any(|p| p.id == *id))
+            .unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned());
+        let (theme_id, np_stage) = match get("np_stage") {
+            Some(saved) => (raw_theme, theme::NowPlayingStage::from_key(&saved)),
+            None if std::env::var_os("YTM_THEME").is_none() => match theme::migrate_stage_theme(&raw_theme) {
+                Some(migrated) => (crate::preset::DEFAULT_ID.to_owned(), migrated),
+                None => (raw_theme, theme::NowPlayingStage::Theme),
+            },
+            None => (raw_theme, theme::NowPlayingStage::Theme),
+        };
         let mut app = Self {
             backend,
             audio,
@@ -860,11 +875,8 @@ impl App {
             disable_direct_stream,
             art_changed: -10.0,
             accent: theme::SOLACE_ACCENT,
-            theme_id: std::env::var("YTM_THEME")
-                .ok()
-                .or_else(|| get("theme"))
-                .filter(|id| crate::preset::all().iter().any(|p| p.id == *id))
-                .unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned()),
+            theme_id,
+            np_stage,
             accent_mode: get("accent_mode").filter(|s| !s.is_empty()).unwrap_or_else(|| "song".to_owned()),
             lyric_accent: theme::LyricAccent::from_key(&get("lyric_accent").unwrap_or_default()),
             low_spec: get("low_spec").is_some_and(|v| v == "1"),
@@ -1372,6 +1384,34 @@ impl App {
         crate::preset::active()
     }
 
+    fn np_bg(&self) -> &'static crate::preset::Background {
+        match self.np_stage.bg_preset_id() {
+            Some(id) => &crate::preset::get(id).background,
+            None => &self.look().background,
+        }
+    }
+
+    fn np_solid(&self) -> Color32 {
+        match self.np_stage.bg_preset_id() {
+            Some(id) => crate::preset::get(id).solid(),
+            None => self.look().solid(),
+        }
+    }
+
+    fn np_cover(&self) -> &'static crate::preset::CoverStyle {
+        match self.np_stage.cover_preset_id() {
+            Some(id) => &crate::preset::get(id).cover,
+            None => &self.look().cover,
+        }
+    }
+
+    fn np_lyrics(&self) -> &'static crate::preset::LyricStyle {
+        match self.np_stage.lyrics_preset_id() {
+            Some(id) => &crate::preset::get(id).lyrics,
+            None => &self.look().lyrics,
+        }
+    }
+
     fn sync_look(&self) {
         let id = self.theme_id.as_str();
         if crate::preset::active().id != id {
@@ -1792,6 +1832,7 @@ impl eframe::App for App {
         if std::env::var_os("YTM_THEME").is_none() {
             storage.set_string("theme", self.theme_id.clone());
         }
+        storage.set_string("np_stage", self.np_stage.key().to_owned());
         storage.set_string("accent_mode", self.accent_mode.clone());
         storage.set_string("lyric_accent", self.lyric_accent.key().to_owned());
         storage.set_string("low_spec", b(self.low_spec));

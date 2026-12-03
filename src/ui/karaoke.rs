@@ -449,6 +449,139 @@ fn line_synced_parts(l: &Line) -> Vec<Part> {
     out
 }
 
+/// Synthesize timed romanization `Part`s from a line's main lyric timing when the
+/// provider supplies plain-text romanization (e.g. Unison/Google/Musixmatch) instead
+/// of per-syllable timed romanization. Preserves 1-to-1 word timing when word counts
+/// match (Korean Hangul -> Latin) and falls back to piecewise-linear interpolation
+/// across the sung main parts when counts differ (Japanese/Chinese).
+fn synthesize_roman_parts(main_parts: &[Part], line_synced: bool, line_start: i32, line_dur: i32, roman: &str) -> Vec<Part> {
+    let mut chunks: Vec<(String, bool)> = Vec::new();
+    for c in roman.chars() {
+        let ws = c.is_whitespace();
+        match chunks.last_mut() {
+            Some((s, w)) if *w == ws => s.push(c),
+            _ => chunks.push((c.to_string(), ws)),
+        }
+    }
+    let roman_words = chunks.iter().filter(|(_, ws)| !*ws).count();
+    if roman_words == 0 {
+        return Vec::new();
+    }
+
+    let primary: Vec<&Part> = main_parts.iter().filter(|p| !p.bg).collect();
+    let src_parts: Vec<&Part> = if primary.is_empty() { main_parts.iter().collect() } else { primary };
+    let src_toks: Vec<Tok> = src_parts.iter().flat_map(|p| split_part(p)).collect();
+    let has_timed_src = !line_synced && src_toks.iter().any(|t| !t.space && t.dur > 0.0);
+
+    if !has_timed_src {
+        let mut out = Vec::with_capacity(chunks.len());
+        let mut word = 0usize;
+        for (text, ws) in chunks {
+            let start = line_start + (word as f64 * LINE_SYNC_DELAY * 1000.0) as i32;
+            out.push(Part { start, dur: 0, text, bg: false });
+            if !ws {
+                word += 1;
+            }
+        }
+        return out;
+    }
+
+    // Group contiguous non-space source tokens into source word timing spans (ms).
+    let mut src_words: Vec<(f64, f64)> = Vec::new();
+    let mut in_word = false;
+    for t in &src_toks {
+        if t.space {
+            in_word = false;
+            continue;
+        }
+        let s = t.start * 1000.0;
+        let e = (t.start + t.dur.max(0.0)) * 1000.0;
+        if in_word {
+            if let Some(last) = src_words.last_mut() {
+                last.0 = last.0.min(s);
+                last.1 = last.1.max(e);
+            }
+        } else {
+            src_words.push((s, e));
+            in_word = true;
+        }
+    }
+
+    if src_words.len() == roman_words {
+        let mut out = Vec::with_capacity(chunks.len());
+        let mut wi = 0usize;
+        for (text, ws) in chunks {
+            if ws {
+                let start = src_words.get(wi).or_else(|| src_words.last()).map_or(line_start, |(s, _)| s.round() as i32);
+                out.push(Part { start, dur: 0, text, bg: false });
+            } else {
+                let (s, e) = src_words[wi];
+                let start = s.round() as i32;
+                let dur = (e - s).round().max(1.0) as i32;
+                out.push(Part { start, dur, text, bg: false });
+                wi += 1;
+            }
+        }
+        return out;
+    }
+
+    // Word counts differ (e.g. unspaced Japanese/Chinese): piecewise-linear timing over
+    // the non-space source tokens weighted by character count.
+    let mut segs: Vec<(f64, f64, f64)> = src_toks
+        .iter()
+        .filter(|t| !t.space)
+        .map(|t| {
+            let s = t.start * 1000.0;
+            let e = (t.start + t.dur.max(0.0)).max(t.start) * 1000.0;
+            let w = t.text.chars().count().max(1) as f64;
+            (s, e, w)
+        })
+        .collect();
+    if segs.is_empty() {
+        segs.push((line_start as f64, (line_start + line_dur.max(1)) as f64, 1.0));
+    }
+    let total_w: f64 = segs.iter().map(|(_, _, w)| *w).sum::<f64>().max(1.0);
+    let mut cum = Vec::with_capacity(segs.len());
+    let mut acc = 0.0f64;
+    for &(s, e, w) in &segs {
+        let u0 = acc / total_w;
+        acc += w;
+        let u1 = acc / total_w;
+        cum.push((u0, u1, s, e));
+    }
+    let time_at_start = |u: f64| -> f64 {
+        let seg = cum.iter().find(|(_, u1, _, _)| u < *u1).or_else(|| cum.last()).unwrap();
+        let span = (seg.1 - seg.0).max(1e-9);
+        let frac = ((u - seg.0) / span).clamp(0.0, 1.0);
+        seg.2 + (seg.3 - seg.2) * frac
+    };
+    let time_at_end = |u: f64| -> f64 {
+        let seg = cum.iter().find(|(_, u1, _, _)| u <= *u1 + 1e-9).or_else(|| cum.last()).unwrap();
+        let span = (seg.1 - seg.0).max(1e-9);
+        let frac = ((u - seg.0) / span).clamp(0.0, 1.0);
+        seg.2 + (seg.3 - seg.2) * frac
+    };
+
+    let total_roman_chars: usize = chunks.iter().filter(|(_, ws)| !*ws).map(|(s, _)| s.chars().count()).sum::<usize>().max(1);
+    let mut cursor = 0usize;
+    let mut out = Vec::with_capacity(chunks.len());
+    for (text, ws) in chunks {
+        if ws {
+            let u = cursor as f64 / total_roman_chars as f64;
+            out.push(Part { start: time_at_start(u).round() as i32, dur: 0, text, bg: false });
+        } else {
+            let n = text.chars().count();
+            let u0 = cursor as f64 / total_roman_chars as f64;
+            let u1 = (cursor + n) as f64 / total_roman_chars as f64;
+            cursor += n;
+            let s = time_at_start(u0);
+            let e = time_at_end(u1).max(s);
+            out.push(Part { start: s.round() as i32, dur: (e - s).round().max(1.0) as i32, text, bg: false });
+        }
+    }
+    out
+}
+
 /// Joining scripts (Arabic and friends) keep whole-word sweeps, as in the extension.
 fn joining_script(s: &str) -> bool {
     s.chars().any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0700..=0x074F | 0x0750..=0x077F | 0x0780..=0x07BF | 0x0840..=0x085F | 0x08A0..=0x08FF | 0x1800..=0x18AF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF))
@@ -688,9 +821,18 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
                 (DecoBody::Timed { words: f.words, groups: f.groups }, vec2(f.width, f.height))
             }
             Roman::Text(t) => {
-                let font = cfg.roman_font(t);
-                let g = fonts.layout(t.to_owned(), font.clone(), Color32::WHITE, inner_w);
-                (DecoBody::Text(t.to_owned(), font), g.size())
+                let synth = synthesize_roman_parts(&parts, l.parts.is_empty(), l.start, l.dur, t);
+                if synth.is_empty() {
+                    let font = cfg.roman_font(t);
+                    let g = fonts.layout(t.to_owned(), font.clone(), Color32::WHITE, inner_w);
+                    (DecoBody::Text(t.to_owned(), font), g.size())
+                } else {
+                    let toks: Vec<Tok> = synth.iter().flat_map(split_part).collect();
+                    let font = cfg.roman_font(t);
+                    let lh = fonts.row_height(&font);
+                    let f = flow(fonts, toks, &font, inner_w, lh, Align::Left, false);
+                    (DecoBody::Timed { words: f.words, groups: f.groups }, vec2(f.width, f.height))
+                }
             }
         };
         let size = inner + pad * 2.0 + vec2(2.0, 2.0);
@@ -1526,7 +1668,8 @@ impl LitState {
         if self.exit.is_some() {
             return true;
         }
-        self.live && b.words.iter().any(|w| t >= w.start - 0.5 && t < w.start + w.dur.max(0.0) * SWIPE_DURATION + GLOW_MIN.max(w.dur * GLOW_RATIO) + 1.0)
+        let active = |w: &Word| t >= w.start - 0.5 && t < w.start + w.dur.max(0.0) * SWIPE_DURATION + GLOW_MIN.max(w.dur * GLOW_RATIO) + 1.0;
+        self.live && (b.words.iter().any(active) || b.decos.iter().any(|d| matches!(&d.body, DecoBody::Timed { words, .. } if words.iter().any(active))))
     }
 }
 
@@ -2682,5 +2825,49 @@ mod tests {
         let (exit, len, _) = gap_times(10.0, 1.0);
         assert!((exit - 10.62).abs() < 1e-9);
         assert!((len - 0.35).abs() < 1e-9);
+    }
+
+    #[test]
+    fn roman_parts_map_words_one_to_one_when_counts_match() {
+        let main = vec![
+            Part { start: 1000, dur: 400, text: "눈을 ".into(), bg: false },
+            Part { start: 1400, dur: 350, text: "가린 ".into(), bg: false },
+            Part { start: 1800, dur: 450, text: "채로 ".into(), bg: false },
+            Part { start: 2300, dur: 600, text: "그렇게".into(), bg: false },
+        ];
+        let out = synthesize_roman_parts(&main, false, 1000, 1900, "nun-eul galin chaelo geuleohge");
+        let words: Vec<_> = out.iter().filter(|p| !p.text.trim().is_empty()).collect();
+        assert_eq!(words.len(), 4);
+        assert_eq!((words[0].text.as_str(), words[0].start, words[0].dur), ("nun-eul", 1000, 400));
+        assert_eq!((words[1].text.as_str(), words[1].start, words[1].dur), ("galin", 1400, 350));
+        assert_eq!((words[2].text.as_str(), words[2].start, words[2].dur), ("chaelo", 1800, 450));
+        assert_eq!((words[3].text.as_str(), words[3].start, words[3].dur), ("geuleohge", 2300, 600));
+    }
+
+    #[test]
+    fn roman_parts_interpolate_across_unspaced_cjk_syllables() {
+        let main = vec![
+            Part { start: 1000, dur: 400, text: "君の".into(), bg: false },
+            Part { start: 2000, dur: 500, text: "名は".into(), bg: false },
+        ];
+        let out = synthesize_roman_parts(&main, false, 1000, 1500, "kimi no na wa");
+        let words: Vec<_> = out.iter().filter(|p| !p.text.trim().is_empty()).collect();
+        assert_eq!(words.len(), 4);
+        assert_eq!(words[0].start, 1000);
+        assert!(words[0].dur > 0);
+        assert!(words[2].start >= 1400);
+        assert_eq!(words[3].start + words[3].dur, 2500);
+    }
+
+    #[test]
+    fn roman_parts_fall_back_to_line_sync_stagger() {
+        let l = Line { start: 5000, dur: 2000, text: "사랑해".into(), ..Default::default() };
+        let main = line_synced_parts(&l);
+        let out = synthesize_roman_parts(&main, true, l.start, l.dur, "sa rang hae");
+        let words: Vec<_> = out.iter().filter(|p| !p.text.trim().is_empty()).collect();
+        assert_eq!(words.len(), 3);
+        assert_eq!((words[0].start, words[0].dur), (5000, 0));
+        assert_eq!((words[1].start, words[1].dur), (5050, 0));
+        assert_eq!((words[2].start, words[2].dur), (5100, 0));
     }
 }

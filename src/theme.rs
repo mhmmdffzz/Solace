@@ -80,6 +80,155 @@ impl LyricAccent {
     }
 }
 
+/// Independent Now Playing backdrop/cover/lyric stage decoupled from the app-wide theme.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum NowPlayingStage {
+    #[default]
+    Theme,
+    ReCover,
+    Burn,
+    Vinyl,
+    Hero,
+    Tv,
+    Eblp,
+    Focus,
+}
+
+impl NowPlayingStage {
+    pub const ALL: [Self; 8] = [
+        Self::Theme,
+        Self::ReCover,
+        Self::Burn,
+        Self::Vinyl,
+        Self::Hero,
+        Self::Tv,
+        Self::Eblp,
+        Self::Focus,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "Theme default",
+            Self::ReCover => "reCover",
+            Self::Burn => "Burn",
+            Self::Vinyl => "Spinning Record",
+            Self::Hero => "Modern Hero",
+            Self::Tv => "YouTube TV",
+            Self::Eblp => "Even Better Lyrics Plus",
+            Self::Focus => "Focus Karaoke",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Theme => "Default",
+            Self::ReCover => "reCover",
+            Self::Burn => "Burn",
+            Self::Vinyl => "Vinyl",
+            Self::Hero => "Hero",
+            Self::Tv => "TV",
+            Self::Eblp => "EBLP",
+            Self::Focus => "Focus",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Theme => "Use your active theme's Now Playing background, cover, and lyrics.",
+            Self::ReCover => "Full-height edge-faded album cover on the left with spacious lyrics on the right.",
+            Self::Burn => "Full-bleed darkened cover backdrop with a soft 28px rounded album sleeve.",
+            Self::Vinyl => "Spinning vinyl disc artwork over a calm atmospheric backdrop.",
+            Self::Hero => "Oversized hero cover artwork taking half the screen alongside lyrics.",
+            Self::Tv => "Living-room split with lyrics on the left and album artwork on the right.",
+            Self::Eblp => "Vivid reactive cover warp, rounded 24px sleeve, and bold oversized lyrics.",
+            Self::Focus => "Only the active lyric line appears word-by-word over a dim full-bleed cover.",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::ReCover => "recover",
+            Self::Burn => "burn",
+            Self::Vinyl => "vinyl",
+            Self::Hero => "hero",
+            Self::Tv => "tv",
+            Self::Eblp => "eblp",
+            Self::Focus => "focus",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL.into_iter().find(|st| st.key() == s).unwrap_or_default()
+    }
+
+    pub fn bg_preset_id(self) -> Option<&'static str> {
+        match self {
+            Self::Theme | Self::Tv => None,
+            Self::ReCover => Some("recover-theme"),
+            Self::Burn => Some("burn"),
+            Self::Vinyl => Some("spinning-record"),
+            Self::Hero => Some("modern-player"),
+            Self::Eblp => Some("eblp"),
+            Self::Focus => Some("opacity-based-karaoke"),
+        }
+    }
+
+    pub fn cover_preset_id(self) -> Option<&'static str> {
+        match self {
+            Self::Theme => None,
+            Self::ReCover => Some("recover-theme"),
+            Self::Burn => Some("burn"),
+            Self::Vinyl => Some("spinning-record"),
+            Self::Hero => Some("modern-player"),
+            Self::Tv => Some("youtube-tv-theme"),
+            Self::Eblp => Some("eblp"),
+            Self::Focus => Some("opacity-based-karaoke"),
+        }
+    }
+
+    pub fn lyrics_preset_id(self) -> Option<&'static str> {
+        match self {
+            Self::Eblp => Some("eblp"),
+            Self::Focus => Some("opacity-based-karaoke"),
+            _ => None,
+        }
+    }
+}
+
+/// Presets moved into `NowPlayingStage` or redundant with independent Accent/Font/Lyric controls.
+/// Still kept in `assets/themes/presets.json` so stage overrides and preset tests stay intact.
+pub fn is_hidden_app_theme(id: &str) -> bool {
+    matches!(
+        id,
+        "recover-theme"
+            | "burn"
+            | "spinning-record"
+            | "modern-player"
+            | "youtube-tv-theme"
+            | "eblp"
+            | "opacity-based-karaoke"
+            | "colorful-vocals"
+            | "spotifont"
+            | "spotlight"
+            | "minimalism-music"
+    )
+}
+
+/// Map a legacy v2.0.3 stage-centric `theme_id` to its equivalent `NowPlayingStage`.
+pub fn migrate_stage_theme(id: &str) -> Option<NowPlayingStage> {
+    match id {
+        "recover-theme" => Some(NowPlayingStage::ReCover),
+        "burn" => Some(NowPlayingStage::Burn),
+        "spinning-record" => Some(NowPlayingStage::Vinyl),
+        "modern-player" => Some(NowPlayingStage::Hero),
+        "youtube-tv-theme" => Some(NowPlayingStage::Tv),
+        "eblp" => Some(NowPlayingStage::Eblp),
+        "opacity-based-karaoke" => Some(NowPlayingStage::Focus),
+        _ => None,
+    }
+}
+
 /// Light or dark, as the app picked it for what's being drawn (see `set_mode`): the
 /// colours below follow it. Now playing always draws dark, over the album art.
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -987,5 +1136,27 @@ fn visuals() -> egui::Visuals {
     }
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, glass(0.08));
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn now_playing_stages_roundtrip_and_resolve_bundled_presets() {
+        assert_eq!(NowPlayingStage::ALL.len(), 8);
+        for stage in NowPlayingStage::ALL {
+            assert_eq!(NowPlayingStage::from_key(stage.key()), stage);
+            for id in [stage.bg_preset_id(), stage.cover_preset_id(), stage.lyrics_preset_id()].into_iter().flatten() {
+                assert_eq!(crate::preset::get(id).id, id, "missing preset {id}");
+                assert!(is_hidden_app_theme(id), "stage preset {id} should be hidden from app Theme picker");
+            }
+        }
+        assert_eq!(migrate_stage_theme("burn"), Some(NowPlayingStage::Burn));
+        assert_eq!(migrate_stage_theme("eblp"), Some(NowPlayingStage::Eblp));
+        assert_eq!(migrate_stage_theme("opacity-based-karaoke"), Some(NowPlayingStage::Focus));
+        assert_eq!(migrate_stage_theme("solace-glass"), None);
+        assert_eq!(crate::preset::get("solace-glass").cover.glow, 0.0);
+    }
 }
 

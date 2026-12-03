@@ -68,10 +68,11 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     let light = theme::light();
     let dim = if light { 1.0 } else { look.app.page_dim.unwrap_or(b.page_dim).clamp(0.02, 1.0) };
     // Now playing animates the shader itself, so keep the clock running for it too.
-    let animated = matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0;
+    let active_bg = if app.np_open { app.np_bg() } else { b };
+    let animated = matches!(active_bg.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && active_bg.speed > 0.0;
     let moving = !app.low_spec && app.anim_bg && animated && app.playing();
     if moving {
-        app.bg_time += dt * b.speed as f64;
+        app.bg_time += dt * active_bg.speed as f64;
     }
     let painter = match only {
         Some(r) => ui.painter().with_clip_rect(r),
@@ -431,8 +432,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             app.playlist_order.insert(to.min(app.playlist_order.len()), id);
         }
     }
-    let ready = app.updater.as_ref().and_then(|u| match u.state() {
-        crate::update::State::Ready { version, .. } => Some(version),
+    let update_banner = app.updater.as_ref().and_then(|u| match u.state() {
+        crate::update::State::Ready { version, .. } => Some((version, None)),
+        crate::update::State::Downloading { version, percent } => Some((version, Some(percent))),
         _ => None,
     });
     let mut restart = false;
@@ -441,21 +443,41 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         if transferring {
             super::transfer::sidebar_card(app, ui, collapsed, a, ICON_X);
         }
-        if let Some(v) = &ready {
+        if let Some((v, downloading)) = &update_banner {
             ui.add_space(6.0);
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-            let mut resp = named(resp, "Restart to update").on_hover_cursor(egui::CursorIcon::PointingHand);
-            if collapsed {
-                resp = resp.on_hover_text(format!("Restart to update to Solace {v}"));
+            if let Some(pct) = downloading {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+                let resp = named(resp, "Updating Solace");
+                if collapsed {
+                    let _ = resp.on_hover_text(format!("Downloading Solace {v} ({pct}%)"));
+                }
+                ui.painter().rect_filled(rect, 12.0, theme::with_alpha(look.accent, 0.14));
+                glyphs::draw(ui, pos2(rect.left() + ICON_X, rect.center().y), LUCIDE, glyphs::SPARKLES, theme::with_alpha(look.accent, 0.9));
+                if a > 0.0 {
+                    ui.painter().text(pos2(rect.left() + 46.0, rect.top() + 17.0), Align2::LEFT_CENTER, "Updating Solace", theme::semibold(13.5), theme::with_alpha(theme::text(), a));
+                    ui.painter().text(pos2(rect.left() + 46.0, rect.top() + 35.0), Align2::LEFT_CENTER, format!("Solace {v} · {pct}%"), theme::regular(12.0), theme::with_alpha(theme::text(), 0.72 * a));
+                    let bar = Rect::from_min_max(pos2(rect.left() + 12.0, rect.bottom() - 4.0), pos2(rect.right() - 12.0, rect.bottom() - 2.0));
+                    ui.painter().rect_filled(bar, 1.0, theme::glass(0.14 * a));
+                    let fill_w = bar.width() * (f32::from(*pct).clamp(0.0, 100.0) / 100.0);
+                    if fill_w > 0.5 {
+                        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(fill_w, bar.height())), 1.0, theme::with_alpha(look.accent, 0.85 * a));
+                    }
+                }
+            } else {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+                let mut resp = named(resp, "Restart to update").on_hover_cursor(egui::CursorIcon::PointingHand);
+                if collapsed {
+                    resp = resp.on_hover_text(format!("Restart to update to Solace {v}"));
+                }
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+                ui.painter().rect_filled(rect, 12.0, theme::with_alpha(look.accent, 0.22 + 0.12 * h));
+                glyphs::draw(ui, pos2(rect.left() + ICON_X, rect.center().y), LUCIDE, glyphs::SPARKLES, theme::text());
+                if a > 0.0 {
+                    ui.painter().text(pos2(rect.left() + 46.0, rect.top() + 17.0), Align2::LEFT_CENTER, "Restart to update", theme::semibold(13.5), theme::with_alpha(theme::text(), a));
+                    ui.painter().text(pos2(rect.left() + 46.0, rect.top() + 35.0), Align2::LEFT_CENTER, format!("Solace {v}"), theme::regular(12.0), theme::with_alpha(theme::text(), 0.75 * a));
+                }
+                restart = resp.clicked();
             }
-            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-            ui.painter().rect_filled(rect, 12.0, theme::with_alpha(look.accent, 0.22 + 0.12 * h));
-            glyphs::draw(ui, pos2(rect.left() + ICON_X, rect.center().y), LUCIDE, glyphs::SPARKLES, theme::text());
-            if a > 0.0 {
-                ui.painter().text(pos2(rect.left() + 46.0, rect.top() + 17.0), Align2::LEFT_CENTER, "Restart to update", theme::semibold(13.5), theme::with_alpha(theme::text(), a));
-                ui.painter().text(pos2(rect.left() + 46.0, rect.top() + 35.0), Align2::LEFT_CENTER, format!("Solace {v}"), theme::regular(12.0), theme::with_alpha(theme::text(), 0.75 * a));
-            }
-            restart = resp.clicked();
         }
     });
     if restart {

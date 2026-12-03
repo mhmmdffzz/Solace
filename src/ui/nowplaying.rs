@@ -54,8 +54,9 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
     // under it belongs to the pages it covers.
     let full = screen;
     let rect = full.translate(vec2(0.0, full.height() * (1.0 - t)));
-    let look = app.look();
-    let b = &look.background;
+    let b = app.np_bg();
+    let cover_layout = app.np_cover().layout;
+    let np_solid = app.np_solid();
     egui::Area::new(egui::Id::unique("now-playing"))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
@@ -72,10 +73,10 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
                 // The cover itself fills the screen behind a scrim. With the lyrics-only
                 // layout on a wide window it fills the height on the left instead and
                 // fades out toward the lyrics (reCover).
-                let solid = look.solid();
+                let solid = np_solid;
                 painter.rect_filled(rect, 0.0, solid);
                 if let Some(track) = app.shown() {
-                    let side_by_side = look.cover.layout == crate::preset::Layout::LyricsOnly && rect.width() >= 900.0;
+                    let side_by_side = cover_layout == crate::preset::Layout::LyricsOnly && rect.width() >= 900.0;
                     let area = if side_by_side { Rect::from_min_size(rect.min, Vec2::splat(rect.height())) } else { rect };
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
                     child.set_clip_rect(area);
@@ -102,7 +103,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
                     },
                 );
             } else if b.mode == BgMode::Solid {
-                painter.rect_filled(rect, 0.0, look.solid());
+                painter.rect_filled(rect, 0.0, np_solid);
             } else {
                 painter.rect_filled(rect, 0.0, theme::lerp_color(theme::bg(), app.accent_color(), 0.25));
             }
@@ -124,8 +125,8 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         None => track,
     };
     let heard = if hold.is_some() { track.clone() } else { app.playing_track().cloned().unwrap_or_else(|| track.clone()) };
-    let look = app.look();
-    let cs = &look.cover;
+    let cs = app.np_cover();
+    let bg_mode = app.np_bg().mode;
     let area = ui.max_rect();
     let no_lyrics = app.no_lyrics();
     let shown_tab = view(app, ui.ctx());
@@ -203,7 +204,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     let glide = p * p * (3.0 - 2.0 * p);
     let lyrics_only = narrow || cs.layout == Layout::LyricsOnly;
     // reCover: the backdrop cover sits on the left, so the lyrics take the right side.
-    let beside_cover = !narrow && cs.layout == Layout::LyricsOnly && look.background.mode == crate::preset::BgMode::CoverFullbleed;
+    let beside_cover = !narrow && cs.layout == Layout::LyricsOnly && bg_mode == crate::preset::BgMode::CoverFullbleed;
     let centered = lyrics_only && !beside_cover;
     // Artwork alone: centered.
     let col_art = Rect::from_center_size(content.center(), vec2(content.width().min(content.height() * 0.9), content.height()));
@@ -320,8 +321,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     // A handoff's outgoing song is still what's heard: its star, menu and seek are its own.
     let hold = app.mix_hold().map(|h| (h.total, h.mix, app.mix_hold_pos(h)));
     let heard = if hold.is_some() { track.clone() } else { app.playing_track().cloned().unwrap_or_else(|| track.clone()) };
-    let look = app.look();
-    let cs = &look.cover;
+    let cs = app.np_cover();
     let side = art_side(cs, col);
     let art = Rect::from_center_size(pos2(col.center().x, col.top() + side / 2.0 + (col.height() - side - 190.0).max(0.0) * 0.42), Vec2::splat(side));
     let round = cs.shape != Shape::Rounded;
@@ -677,7 +677,7 @@ fn decorations<'a>(
 }
 
 fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now: f64, narrow: bool) {
-    let style = &app.look().lyrics;
+    let style = app.np_lyrics();
     let accent = app.accent_color();
     let centered = narrow || style.align == crate::preset::Align::Center;
     let playing = if app.mix_hold().is_some() { app.audio.status.outgoing_playing() } else { app.playing() };
@@ -696,6 +696,7 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         id.hash(&mut h);
         lyrics.provider.key().hash(&mut h);
         app.theme_id.hash(&mut h);
+        app.np_stage.hash(&mut h);
         app.lyric_accent.hash(&mut h);
         app.low_spec.hash(&mut h);
         for r in &roman {
@@ -782,7 +783,7 @@ fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, lyrics: &Lyrics) {
     egui::ScrollArea::vertical().id_salt("plain-lyrics").auto_shrink(false).show(&mut child, |ui| {
         ui.label(egui::RichText::new("These lyrics aren't synced").font(theme::regular(13.0)).color(theme::text_faint()));
         ui.add_space(14.0);
-        let style = &app.look().lyrics;
+        let style = app.np_lyrics();
         let size = (32.0 * style.size.clamp(0.6, 1.6)).min(rect.width() / 12.5).max(18.0);
         for l in &lyrics.lines {
             let font = theme::lyric_font_for(&style.font, style.weight, size, &l.text);
@@ -1036,15 +1037,20 @@ fn look_and_lyrics_menu(app: &mut App, ui: &mut Ui) {
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
     {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-        let resp = named(resp, "Lyric style").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = named(resp, "Stage & lyrics").on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
         if h > 0.0 {
             ui.painter().rect_filled(rect, 8.0, theme::glass(0.08 * h));
         }
-        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, "Lyric style", theme::regular(14.0), theme::text());
+        ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, "Stage & lyrics", theme::regular(14.0), theme::text());
         let chev = if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
         widgets::icon_at(ui, pos2(rect.right() - 16.0, rect.center().y), chev, 14.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
-        let g = widgets::galley(ui, app.lyric_accent.short_label(), theme::regular(12.5), theme::text_dim(), 110.0);
+        let summary = if app.np_stage == theme::NowPlayingStage::Theme {
+            app.lyric_accent.short_label().to_owned()
+        } else {
+            format!("{} · {}", app.np_stage.short_label(), app.lyric_accent.short_label())
+        };
+        let g = widgets::galley(ui, &summary, theme::regular(12.5), theme::text_dim(), 125.0);
         ui.painter().galley(pos2(rect.right() - 28.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, theme::text_dim());
         if resp.clicked() {
             open = !open;
@@ -1054,7 +1060,40 @@ fn look_and_lyrics_menu(app: &mut App, ui: &mut Ui) {
     if !open {
         return;
     }
-    // 1. Live accent color dots (Song, Theme, System, Pure White, + 6 Solace swatches).
+    let accent = app.accent_color();
+    // 1. Live Now Playing stage chips (symmetrical 4x2 grid).
+    {
+        let (hdr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+        ui.painter().text(pos2(hdr.left() + 16.0, hdr.center().y), egui::Align2::LEFT_CENTER, "Stage", theme::regular(11.5), theme::text_faint());
+        for chunk in theme::NowPlayingStage::ALL.chunks(4) {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            let inner = row.shrink2(vec2(14.0, 2.5));
+            let gap = 5.0;
+            let n = chunk.len() as f32;
+            let chip_w = (inner.width() - gap * (n - 1.0)) / n;
+            for (i, &stage) in chunk.iter().enumerate() {
+                let x = inner.left() + i as f32 * (chip_w + gap);
+                let r = Rect::from_min_size(pos2(x, inner.top()), vec2(chip_w, inner.height()));
+                let resp = ui.interact(r, ui.scope_id().with(("np-stage", stage.key())), Sense::click());
+                let tip = format!("{} - {}", stage.label(), stage.blurb());
+                let resp = named(resp, stage.label()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let on = app.np_stage == stage;
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+                let fill = if on { theme::with_alpha(accent, 0.24) } else { theme::glass(0.07 + 0.06 * h) };
+                ui.painter().rect_filled(r, 8.0, fill);
+                if on {
+                    ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, theme::with_alpha(accent, 0.65)), egui::StrokeKind::Inside);
+                }
+                let fg = if on { Color32::WHITE } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, stage.short_label(), theme::semibold(11.0), fg);
+                if resp.clicked() {
+                    app.np_stage = stage;
+                }
+            }
+        }
+    }
+    ui.add_space(4.0);
+    // 2. Live accent color dots (Song, Theme, System, Pure White, + 6 Solace swatches).
     {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         ui.painter().text(pos2(row.left() + 16.0, row.center().y), egui::Align2::LEFT_CENTER, "Accent", theme::regular(12.5), theme::text_dim());
@@ -1085,14 +1124,15 @@ fn look_and_lyrics_menu(app: &mut App, ui: &mut Ui) {
             }
         }
     }
-    // 2. Live Lyric accent mode chips (Default / Glow / Neon).
+    // 3. Live Lyric accent mode chips (Default / Glow / Neon).
     {
+        let (hdr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().text(pos2(hdr.left() + 16.0, hdr.center().y), egui::Align2::LEFT_CENTER, "Lyric glow", theme::regular(11.5), theme::text_faint());
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let inner = row.shrink2(vec2(14.0, 4.0));
         let gap = 6.0;
         let n = theme::LyricAccent::ALL.len() as f32;
         let chip_w = (inner.width() - gap * (n - 1.0)) / n;
-        let accent = app.accent_color();
         for (i, mode) in theme::LyricAccent::ALL.into_iter().enumerate() {
             let x = inner.left() + i as f32 * (chip_w + gap);
             let r = Rect::from_min_size(pos2(x, inner.top()), vec2(chip_w, inner.height()));

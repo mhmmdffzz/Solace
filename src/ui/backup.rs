@@ -13,6 +13,7 @@ use super::{App, CROSSFADE_MAX, keys};
 #[serde(default)]
 pub struct SettingsBackup {
     pub theme_id: String,
+    pub np_stage: String,
     pub accent_mode: String,
     pub lyric_accent: String,
     pub low_spec: bool,
@@ -50,6 +51,7 @@ impl Default for SettingsBackup {
     fn default() -> Self {
         Self {
             theme_id: crate::preset::DEFAULT_ID.to_owned(),
+            np_stage: "theme".to_owned(),
             accent_mode: "song".to_owned(),
             lyric_accent: "theme".to_owned(),
             low_spec: false,
@@ -94,6 +96,7 @@ impl App {
     pub(super) fn snapshot_settings(&self) -> SettingsBackup {
         SettingsBackup {
             theme_id: self.theme_id.clone(),
+            np_stage: self.np_stage.key().to_owned(),
             accent_mode: self.accent_mode.clone(),
             lyric_accent: self.lyric_accent.key().to_owned(),
             low_spec: self.low_spec,
@@ -129,11 +132,21 @@ impl App {
     }
 
     pub(super) fn apply_settings_backup(&mut self, b: SettingsBackup) {
-        self.theme_id = if crate::preset::all().iter().any(|p| p.id == b.theme_id) {
+        let raw_theme = if crate::preset::all().iter().any(|p| p.id == b.theme_id) {
             b.theme_id
         } else {
             crate::preset::DEFAULT_ID.to_owned()
         };
+        let stage = theme::NowPlayingStage::from_key(&b.np_stage);
+        if stage == theme::NowPlayingStage::Theme
+            && let Some(migrated) = theme::migrate_stage_theme(&raw_theme)
+        {
+            self.theme_id = crate::preset::DEFAULT_ID.to_owned();
+            self.np_stage = migrated;
+        } else {
+            self.theme_id = raw_theme;
+            self.np_stage = stage;
+        }
         self.chrome_applied = None;
         self.accent_mode = b.accent_mode;
         self.lyric_accent = theme::LyricAccent::from_key(&b.lyric_accent);
