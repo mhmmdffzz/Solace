@@ -61,6 +61,7 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         ui.add_space(18.0 * (1.0 - t));
         match &page {
             Page::Home => home(app, ui, now),
+            Page::RecentlyPlayed => recently_played(app, ui, now),
             Page::New => new(app, ui, now),
             Page::Search(q) => search(app, ui, q, now),
             Page::Album(id) | Page::Playlist(id) => collection(app, ui, id, now),
@@ -397,19 +398,42 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, "Home");
     // Local Recently Played renders immediately at 0 ms, even before the online feed loads.
     if !app.recent_tracks.is_empty() {
-        let recent_cards: Vec<Card> = app
-            .recent_tracks
-            .iter()
-            .map(|t| Card {
-                title: t.title.clone(),
-                subtitle: t.artist_line(),
-                thumbs: t.thumbs.clone(),
-                target: Target::Song(t.clone()),
-                round: false,
-                links: t.artists.clone(),
-            })
-            .collect();
-        let (l, r) = shelf_header(ui, "Recently played", None, None, true);
+        let recent_cards: Vec<Card> = {
+            let mut seen: HashSet<&str> = HashSet::new();
+            app.recent_tracks
+                .iter()
+                .filter(|e| seen.insert(e.track.id.as_str()))
+                .take(15)
+                .map(|e| {
+                    let t = &e.track;
+                    Card {
+                        title: t.title.clone(),
+                        subtitle: t.artist_line(),
+                        thumbs: t.thumbs.clone(),
+                        target: Target::Song(t.clone()),
+                        round: false,
+                        links: t.artists.clone(),
+                    }
+                })
+                .collect()
+        };
+        let (mut l, mut r, mut show_more) = (false, false, false);
+        ui.add_space(34.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Recently played").font(theme::bold(21.0)).color(theme::text()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                r = widgets::icon_button(ui, icon::CHEVRON_RIGHT, 18.0, "Scroll Recently played right", false).clicked();
+                l = widgets::icon_button(ui, icon::CHEVRON_LEFT, 18.0, "Scroll Recently played left", false).clicked();
+                ui.add_space(6.0);
+                if pill(ui, "Show more", Some(icon::CHEVRON_RIGHT), false).clicked() {
+                    show_more = true;
+                }
+            });
+        });
+        ui.add_space(14.0);
+        if show_more {
+            app.actions.push(Action::Go(Page::RecentlyPlayed));
+        }
         let nudge = r as i32 - l as i32;
         let tile = feed_tile(ui, true);
         {
@@ -422,14 +446,6 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                     card(ui, c, tile, is_liked, acts, None);
                 }
             });
-        }
-        ui.add_space(4.0);
-        if ui
-            .add(egui::Button::new(RichText::new("Clear recently played").font(theme::regular(12.0)).color(theme::text_faint())).frame(false))
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            app.clear_recent();
         }
     }
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
@@ -487,6 +503,84 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if loading_more {
         widgets::skeleton(ui, now, 1, CARD);
+    }
+}
+
+// ------------------------------------------------------------------ recently played
+
+fn recently_played(app: &mut App, ui: &mut Ui, now: f64) {
+    page_title(ui, "Recently played");
+    if app.recent_tracks.is_empty() {
+        ui.add_space(20.0);
+        ui.label(RichText::new("No recently played songs yet.").color(theme::text_dim()));
+        ui.add_space(12.0);
+        if pill(ui, "Back to Home", Some(icon::CHEVRON_LEFT), false).clicked() {
+            app.actions.push(Action::Go(Page::Home));
+        }
+        return;
+    }
+    let all_tracks: Vec<Track> = app.recent_tracks.iter().map(|e| e.track.clone()).collect();
+    let mut clear = false;
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if pill(ui, "Play", Some(icon::PLAY), true).clicked() {
+            app.actions.push(Action::Play(all_tracks.clone(), 0));
+        }
+        if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
+            app.actions.push(Action::PlayShuffled(all_tracks.clone()));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if pill(ui, "Clear history", Some(icon::TRASH_2), false).clicked() {
+                clear = true;
+            }
+        });
+    });
+    if clear {
+        app.clear_recent();
+        return;
+    }
+    let now_secs = super::now_unix_secs();
+    let offset = crate::ytmapi::utc_offset_minutes();
+    let mut groups: Vec<(String, Vec<(usize, u64)>)> = Vec::new();
+    for (idx, entry) in app.recent_tracks.iter().enumerate() {
+        let label = super::recent_day_label(entry.played_at, now_secs, offset);
+        if let Some((last_label, items)) = groups.last_mut()
+            && *last_label == label
+        {
+            items.push((idx, entry.played_at));
+        } else {
+            groups.push((label, vec![(idx, entry.played_at)]));
+        }
+    }
+    let rows = Rows::new(app, now);
+    for (day_label, items) in groups {
+        ui.add_space(22.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&day_label).font(theme::bold(17.5)).color(theme::text()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let count = if items.len() == 1 { "1 song".to_owned() } else { format!("{} songs", items.len()) };
+                ui.label(RichText::new(count).font(theme::regular(12.5)).color(theme::text_faint()));
+            });
+        });
+        ui.add_space(6.0);
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(line, 0.0, theme::glass(0.08));
+        ui.add_space(6.0);
+        for (flat_idx, played_at) in items {
+            ui.push_id(("recent-row", flat_idx), |ui| {
+                let t = &all_tracks[flat_idx];
+                let o = rows.opts(&app.liked, t, None, true);
+                let mut resp = track_row(ui, t, &o, &mut app.actions);
+                if played_at > 0 {
+                    let (h, m) = super::local_hm(played_at, offset);
+                    resp = resp.on_hover_text(format!("Played at {h:02}:{m:02}"));
+                }
+                if resp.clicked() {
+                    app.actions.push(Action::Play(all_tracks.clone(), flat_idx));
+                }
+            });
+        }
     }
 }
 

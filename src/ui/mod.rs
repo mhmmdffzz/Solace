@@ -58,6 +58,7 @@ const MOTION_VIEWS: usize = 4;
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub enum Page {
     Home,
+    RecentlyPlayed,
     New,
     Library(LibTab),
     Search(String),
@@ -111,6 +112,83 @@ impl SearchTab {
             Self::Playlists => "Playlists",
             Self::Podcasts => "Podcasts",
         }
+    }
+}
+
+/// One locally played music entry with its Unix UTC timestamp (`played_at`, seconds).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RecentEntry {
+    pub track: Track,
+    #[serde(default)]
+    pub played_at: u64,
+}
+
+/// Parse `recent.json`, transparently migrating older `Vec<Track>` history files.
+fn parse_recent_json(raw: &str) -> Vec<RecentEntry> {
+    if let Ok(entries) = serde_json::from_str::<Vec<RecentEntry>>(raw) {
+        return entries;
+    }
+    serde_json::from_str::<Vec<Track>>(raw)
+        .map(|tracks| tracks.into_iter().map(|track| RecentEntry { track, played_at: 0 }).collect())
+        .unwrap_or_default()
+}
+
+pub(super) fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub(super) fn local_day_number(unix_secs: u64, offset_mins: i32) -> i64 {
+    (unix_secs as i64 + i64::from(offset_mins) * 60).div_euclid(86_400)
+}
+
+pub(super) fn local_hm(unix_secs: u64, offset_mins: i32) -> (u32, u32) {
+    let sec_of_day = (unix_secs as i64 + i64::from(offset_mins) * 60).rem_euclid(86_400) as u32;
+    (sec_of_day / 3600, (sec_of_day % 3600) / 60)
+}
+
+/// Howard Hinnant's civil-from-days algorithm: days since 1970-01-01 -> `(year, month, day)`.
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as i32, m as u32, d as u32)
+}
+
+/// Spotify-style day group heading in the listener's local timezone.
+pub(super) fn recent_day_label(played_at: u64, now_secs: u64, offset_mins: i32) -> String {
+    if played_at == 0 {
+        return "Earlier".to_owned();
+    }
+    let today = local_day_number(now_secs, offset_mins);
+    let day = local_day_number(played_at, offset_mins);
+    let diff = today - day;
+    if diff <= 0 {
+        return "Today".to_owned();
+    }
+    if diff == 1 {
+        return "Yesterday".to_owned();
+    }
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (y, m, d) = civil_from_days(day);
+    let (today_y, _, _) = civil_from_days(today);
+    let month = MONTHS[(m.saturating_sub(1) as usize).min(11)];
+    if diff <= 6 {
+        let wd = DAYS[(day + 4).rem_euclid(7) as usize];
+        format!("{wd}, {month} {d}")
+    } else if y == today_y {
+        format!("{month} {d}")
+    } else {
+        format!("{month} {d}, {y}")
     }
 }
 
@@ -366,8 +444,8 @@ pub struct App {
     /// On-demand podcast episode search results for `(query, episodes)`.
     search_podcasts: Option<(String, Vec<Track>)>,
     search_podcasts_loading: bool,
-    /// Local recently played music tracks (newest first, persisted to `recent.json`).
-    recent_tracks: Vec<Track>,
+    /// Local recently played music entries (newest first, persisted to `recent.json`).
+    recent_tracks: Vec<RecentEntry>,
     /// True while playing an isolated podcast episode so music radio autoplay stays off.
     suppress_autoplay: bool,
     /// Albums and playlists opened lately, so going back to one shows it at once (and
@@ -707,9 +785,9 @@ impl App {
         if let Some(d) = &discord {
             d.set_prefs(discord_prefs.clone());
         }
-        let recent_tracks: Vec<Track> = std::fs::read_to_string(backend.data_dir().join("recent.json"))
+        let recent_tracks: Vec<RecentEntry> = std::fs::read_to_string(backend.data_dir().join("recent.json"))
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .map(|s| parse_recent_json(&s))
             .unwrap_or_default();
         let raw_theme = std::env::var("YTM_THEME")
             .ok()
@@ -1352,14 +1430,24 @@ impl App {
         false
     }
 
-    /// Record a played music track into local Recently Played (`recent.json`, max 30 unique).
+    /// Record a played music track into local Recently Played (`recent.json`, max 100 entries).
+    /// Deduplicates plays of the same song within the same local calendar day while keeping
+    /// earlier days intact so day grouping stays clean.
     pub(super) fn record_recent(&mut self, track: &Track) {
         if self.suppress_autoplay || track.id.is_empty() {
             return;
         }
-        self.recent_tracks.retain(|t| t.id != track.id);
-        self.recent_tracks.insert(0, track.clone());
-        self.recent_tracks.truncate(30);
+        let now_secs = now_unix_secs();
+        let offset = crate::ytmapi::utc_offset_minutes();
+        let today = local_day_number(now_secs, offset);
+        self.recent_tracks.retain(|e| {
+            if e.track.id != track.id {
+                return true;
+            }
+            e.played_at > 0 && local_day_number(e.played_at, offset) != today
+        });
+        self.recent_tracks.insert(0, RecentEntry { track: track.clone(), played_at: now_secs });
+        self.recent_tracks.truncate(100);
         let path = self.backend.data_dir().join("recent.json");
         if let Ok(json) = serde_json::to_string(&self.recent_tracks) {
             std::thread::spawn(move || {
@@ -2262,5 +2350,31 @@ mod session_tests {
         assert!(pages::settings_hit(row, &words("CROSSFADE")));
         assert!(!pages::settings_hit(row, &words("crossfade atmos")));
         assert!(pages::settings_hit(row, &words("")));
+    }
+
+    #[test]
+    fn recent_history_parses_legacy_tracks_and_groups_days_accurately() {
+        // Legacy Vec<Track> recent.json migrates with played_at = 0 -> "Earlier".
+        let legacy = r#"[{"id":"t1","title":"Song","artists":[],"album":null,"duration":null,"thumbs":[],"track_nr":null,"plays":null}]"#;
+        let parsed = parse_recent_json(legacy);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].track.id, "t1");
+        assert_eq!(parsed[0].played_at, 0);
+
+        // Exact Gregorian calendar checks.
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_791), (2026, 12, 4));
+
+        // 2026-12-04 04:12:00 WIB (UTC+7) == 2026-12-03 21:12:00 UTC.
+        let wib = 420;
+        let fri_utc = 20_790 * 86_400 + 21 * 3600 + 12 * 60;
+        assert_eq!(local_day_number(fri_utc, wib), 20_791);
+        assert_eq!(local_hm(fri_utc, wib), (4, 12));
+        assert_eq!(recent_day_label(0, fri_utc, wib), "Earlier");
+        assert_eq!(recent_day_label(fri_utc - 3600, fri_utc, wib), "Today");
+        assert_eq!(recent_day_label(fri_utc - 86_400, fri_utc, wib), "Yesterday");
+        assert_eq!(recent_day_label(fri_utc - 2 * 86_400, fri_utc, wib), "Wednesday, Dec 2");
+        assert_eq!(recent_day_label(fri_utc - 10 * 86_400, fri_utc, wib), "Nov 24");
+        assert_eq!(recent_day_label(fri_utc - 375 * 86_400, fri_utc, wib), "Nov 24, 2025");
     }
 }
