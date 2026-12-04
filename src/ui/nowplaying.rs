@@ -312,7 +312,7 @@ fn art_side(cs: &crate::preset::CoverStyle, col: Rect) -> f32 {
     (col.width() * 0.82 * cs.size.clamp(0.5, 1.35)).min(col.height() - 190.0).max(160.0)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct VinylScrub {
     prev_angle: f64,
     start_pos: f64,
