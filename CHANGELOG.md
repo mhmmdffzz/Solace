@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.5
+
+### Highlights
+- **Interactive Vinyl Turntable Scrub**: on the **Vinyl** (*Spinning Record*) Now Playing stage, drag circularly anywhere on the spinning disc to scrub forward (clockwise) or backward (counter-clockwise) 1:1 per second with real-time seek bar updates, an accent rim highlight, and a sleek frosted time-delta indicator pill.
+- **Beat-Synced Artwork Motion**: Now Playing album covers now gently pulse and drift in sync with low-frequency bass and rhythm transients across all songs (even without animated video covers), with a new **Beat-synced artwork** toggle in Settings -> Appearance (automatically off in Low-spec mode).
+- **Unlimited Today History & Local Recap**: lifted the 100-song cap on **Recently played** (up to 5,000 entries persisted locally with per-day play counts and listening duration) and added a mobile-style **Recap** page (*Today | 7 Days | 30 Days | All time*) accessible from Home, Recently played, and Library -> Recap with bento stat cards, an interactive activity bar chart, Top Artists, Top Songs, and Top Albums.
+
 ## v2.0.4
 
 ### Highlights

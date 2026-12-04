@@ -81,6 +81,8 @@ pub struct AudioStatus {
     log_volume: AtomicBool,
     /// Smoothed output loudness 0..1 (f32 bits), for audio-reactive visuals.
     level: AtomicU32,
+    /// Adaptive low-frequency bass/kick pulse 0..1 (f32 bits), for beat-synced artwork motion.
+    bass: AtomicU32,
     /// How far the output device runs behind the position (its buffer), in ms.
     latency_ms: AtomicU32,
     /// Crossfade length in ms; 0 = off.
@@ -158,6 +160,10 @@ impl AudioStatus {
 
     pub fn level(&self) -> f32 {
         f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    pub fn bass_level(&self) -> f32 {
+        f32::from_bits(self.bass.load(Ordering::Relaxed))
     }
 
     fn set_position(&self, ms: u64) {
@@ -348,6 +354,11 @@ struct Meter<S> {
     acc: f32,
     n: u32,
     smooth: f32,
+    bass_alpha: f32,
+    bass_lp: f32,
+    bass_acc: f32,
+    bass_floor: f32,
+    bass_smooth: f32,
     tempo: Tempo,
     analysis: Arc<OnceLock<Option<f32>>>,
     analysis_acc: f32,
@@ -449,7 +460,30 @@ impl<S: rodio::Source> Meter<S> {
         if let Some(fx) = &mut fx {
             fx.begin(analysis.get().copied().flatten().unwrap_or(0.0));
         }
-        let mut m = Self { inner, status, fade_out, seen_out: 0, ramp: None, mix, acc: 0.0, n: 0, smooth: 0.0, tempo, analysis, analysis_acc: 0.0, fx };
+        let sr_total = (inner.sample_rate().get() as f32 * inner.channels().get() as f32).max(1.0);
+        let rc = 1.0 / (std::f32::consts::TAU * 140.0);
+        let dt = 1.0 / sr_total;
+        let bass_alpha = dt / (rc + dt);
+        let mut m = Self {
+            inner,
+            status,
+            fade_out,
+            seen_out: 0,
+            ramp: None,
+            mix,
+            acc: 0.0,
+            n: 0,
+            smooth: 0.0,
+            bass_alpha,
+            bass_lp: 0.0,
+            bass_acc: 0.0,
+            bass_floor: 0.0,
+            bass_smooth: 0.0,
+            tempo,
+            analysis,
+            analysis_acc: 0.0,
+            fx,
+        };
         if fade_in_ms > 0 {
             m.ramp = Some(if mix { Ramp::MixIn { at: 0, len: m.samples(fade_in_ms) } } else { Ramp::In { at: 0, len: m.samples(fade_in_ms) } });
         }
@@ -501,15 +535,24 @@ impl<S: rodio::Source> Iterator for Meter<S> {
             }
         }
         self.acc += s * s;
+        self.bass_lp += (s - self.bass_lp) * self.bass_alpha;
+        self.bass_acc += self.bass_lp * self.bass_lp;
         self.n += 1;
         if self.n == 2048 {
             let rms = (self.acc / 2048.0).sqrt();
             // Fast attack, slow release, like a VU meter.
             let k = if rms > self.smooth { 0.6 } else { 0.08 };
             self.smooth += (rms - self.smooth) * k;
+            let bass_rms = (self.bass_acc / 2048.0).sqrt();
+            // Adaptive bass floor isolates kick-drum transients across both quiet and loud mixes.
+            self.bass_floor += (bass_rms - self.bass_floor) * 0.03;
+            let kick = ((bass_rms - self.bass_floor * 0.85).max(0.0) * 3.8 + bass_rms * 0.65).clamp(0.0, 1.0);
+            let bk = if kick > self.bass_smooth { 0.65 } else { 0.14 };
+            self.bass_smooth += (kick - self.bass_smooth) * bk;
             // A song fading out is no longer the one the visuals follow.
             if self.seen_out == 0 {
                 self.status.level.store(self.smooth.min(1.0).to_bits(), Ordering::Relaxed);
+                self.status.bass.store(self.bass_smooth.min(1.0).to_bits(), Ordering::Relaxed);
                 if self.status.automix.load(Ordering::Relaxed) && !self.tempo.done {
                     let bpm = self.tempo.push((self.analysis_acc / 2048.0).sqrt());
                     if self.tempo.done {
@@ -520,6 +563,7 @@ impl<S: rodio::Source> Iterator for Meter<S> {
                 }
             }
             self.acc = 0.0;
+            self.bass_acc = 0.0;
             self.analysis_acc = 0.0;
             self.n = 0;
         }
@@ -544,6 +588,8 @@ impl<S: rodio::Source> rodio::Source for Meter<S> {
         self.inner.try_seek(pos)?;
         self.ramp = None;
         self.acc = 0.0;
+        self.bass_lp = 0.0;
+        self.bass_acc = 0.0;
         self.analysis_acc = 0.0;
         self.n = 0;
         if let Some(fx) = &mut self.fx {
@@ -1619,5 +1665,25 @@ mod tests {
         assert!((audio.volume() - 0.5).abs() < 1e-6);
         audio.set_log_volume(false);
         assert!((audio.volume() - 0.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bass_envelope_passes_sub_bass_and_attenuates_treble() {
+        use std::num::NonZero;
+        let sample_rate = 48_000u32;
+        let run = |freq_hz: f32| -> f32 {
+            let samples: Vec<f32> = (0..4096)
+                .map(|i| (std::f32::consts::TAU * freq_hz * i as f32 / sample_rate as f32).sin())
+                .collect();
+            let src = rodio::buffer::SamplesBuffer::new(NonZero::new(1).unwrap(), NonZero::new(sample_rate).unwrap(), samples);
+            let status = Arc::new(AudioStatus::default());
+            let meter = Meter::new(src, status.clone(), 0, Default::default(), false, Arc::new(OnceLock::new()));
+            let _ = meter.count();
+            status.bass_level()
+        };
+        let low = run(80.0);
+        let high = run(4000.0);
+        assert!(low > 0.25, "80 Hz bass energy should register strongly, got {low}");
+        assert!(high < low * 0.2, "4000 Hz treble should be attenuated vs 80 Hz ({high} vs {low})");
     }
 }

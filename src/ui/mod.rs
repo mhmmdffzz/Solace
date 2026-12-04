@@ -59,6 +59,7 @@ const MOTION_VIEWS: usize = 4;
 pub enum Page {
     Home,
     RecentlyPlayed,
+    Recap,
     New,
     Library(LibTab),
     Search(String),
@@ -77,6 +78,7 @@ pub enum LibTab {
     Songs,
     Albums,
     History,
+    Recap,
     Uploads,
 }
 
@@ -115,12 +117,47 @@ impl SearchTab {
     }
 }
 
-/// One locally played music entry with its Unix UTC timestamp (`played_at`, seconds).
+/// Maximum local `Recently played` entries stored in `recent.json` (never truncates a busy `Today` at 100).
+const RECENT_MAX: usize = 5_000;
+
+fn default_plays() -> u32 {
+    1
+}
+
+/// Time range filter for local Recap statistics.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecapRange {
+    Today,
+    #[default]
+    Week,
+    Month,
+    All,
+}
+
+impl RecapRange {
+    pub const ALL: [Self; 4] = [Self::Today, Self::Week, Self::Month, Self::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::Week => "7 Days",
+            Self::Month => "30 Days",
+            Self::All => "All time",
+        }
+    }
+}
+
+/// One locally played music entry with its Unix UTC timestamp (`played_at`, seconds),
+/// per-day play count, and accumulated listened seconds.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RecentEntry {
     pub track: Track,
     #[serde(default)]
     pub played_at: u64,
+    #[serde(default = "default_plays")]
+    pub plays: u32,
+    #[serde(default)]
+    pub listened_secs: u64,
 }
 
 /// Parse `recent.json`, transparently migrating older `Vec<Track>` history files.
@@ -129,7 +166,12 @@ fn parse_recent_json(raw: &str) -> Vec<RecentEntry> {
         return entries;
     }
     serde_json::from_str::<Vec<Track>>(raw)
-        .map(|tracks| tracks.into_iter().map(|track| RecentEntry { track, played_at: 0 }).collect())
+        .map(|tracks| {
+            tracks
+                .into_iter()
+                .map(|track| RecentEntry { track, played_at: 0, plays: 1, listened_secs: 0 })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -189,6 +231,187 @@ pub(super) fn recent_day_label(played_at: u64, now_secs: u64, offset_mins: i32) 
         format!("{month} {d}")
     } else {
         format!("{month} {d}, {y}")
+    }
+}
+
+pub(super) struct RecapArtist {
+    pub name: String,
+    pub id: Option<String>,
+    pub thumbs: Vec<crate::model::Thumb>,
+    pub sample_track: Track,
+    pub plays: u32,
+    pub secs: u64,
+}
+
+pub(super) struct RecapAlbum {
+    pub name: String,
+    pub id: Option<String>,
+    pub artist: String,
+    pub thumbs: Vec<crate::model::Thumb>,
+    pub sample_track: Track,
+    pub plays: u32,
+}
+
+pub(super) struct RecapStats {
+    pub total_plays: u64,
+    pub total_secs: u64,
+    pub unique_tracks: usize,
+    pub unique_artists: usize,
+    pub top_songs: Vec<(Track, u32, u64)>,
+    pub top_artists: Vec<RecapArtist>,
+    pub top_albums: Vec<RecapAlbum>,
+    pub bars: Vec<(String, u32, u64)>,
+    pub peak_label: String,
+    pub peak_sub: String,
+}
+
+/// Aggregate local `recent.json` history into mobile-style Recap listening statistics.
+pub(super) fn compute_recap(entries: &[RecentEntry], range: RecapRange, now_secs: u64, offset_mins: i32) -> RecapStats {
+    let today = local_day_number(now_secs, offset_mins);
+    let filtered: Vec<&RecentEntry> = entries
+        .iter()
+        .filter(|e| match range {
+            RecapRange::Today => e.played_at > 0 && local_day_number(e.played_at, offset_mins) == today,
+            RecapRange::Week => e.played_at > 0 && (today - local_day_number(e.played_at, offset_mins)) <= 6,
+            RecapRange::Month => e.played_at > 0 && (today - local_day_number(e.played_at, offset_mins)) <= 29,
+            RecapRange::All => true,
+        })
+        .collect();
+
+    let mut total_plays = 0u64;
+    let mut total_secs = 0u64;
+    let mut song_map: HashMap<String, (Track, u32, u64)> = HashMap::new();
+    let mut artist_map: HashMap<String, RecapArtist> = HashMap::new();
+    let mut album_map: HashMap<String, RecapAlbum> = HashMap::new();
+    let mut day_buckets: HashMap<i64, (u32, u64)> = HashMap::new();
+    let mut hour_buckets = [(0u32, 0u64); 6];
+
+    for e in &filtered {
+        let plays = e.plays.max(1);
+        let secs = if e.listened_secs >= 10 {
+            e.listened_secs
+        } else {
+            u64::from(e.track.duration.unwrap_or(180)) * u64::from(plays)
+        };
+        total_plays += u64::from(plays);
+        total_secs += secs;
+
+        let s_entry = song_map
+            .entry(e.track.id.clone())
+            .or_insert_with(|| (e.track.clone(), 0, 0));
+        s_entry.1 = s_entry.1.saturating_add(plays);
+        s_entry.2 += secs;
+
+        if let Some(first_artist) = e.track.artists.first().filter(|a| !a.name.trim().is_empty()) {
+            let key = first_artist.name.trim().to_lowercase();
+            let a_entry = artist_map.entry(key).or_insert_with(|| RecapArtist {
+                name: first_artist.name.clone(),
+                id: first_artist.id.clone(),
+                thumbs: e.track.thumbs.clone(),
+                sample_track: e.track.clone(),
+                plays: 0,
+                secs: 0,
+            });
+            if a_entry.id.is_none() && first_artist.id.is_some() {
+                a_entry.id = first_artist.id.clone();
+            }
+            a_entry.plays = a_entry.plays.saturating_add(plays);
+            a_entry.secs += secs;
+        }
+
+        if let Some(album) = e.track.album.as_ref().filter(|a| !a.name.trim().is_empty()) {
+            let key = album.id.clone().unwrap_or_else(|| album.name.trim().to_lowercase());
+            let al_entry = album_map.entry(key).or_insert_with(|| RecapAlbum {
+                name: album.name.clone(),
+                id: album.id.clone(),
+                artist: e.track.artist_line(),
+                thumbs: e.track.thumbs.clone(),
+                sample_track: e.track.clone(),
+                plays: 0,
+            });
+            if al_entry.id.is_none() && album.id.is_some() {
+                al_entry.id = album.id.clone();
+            }
+            al_entry.plays = al_entry.plays.saturating_add(plays);
+        }
+
+        if e.played_at > 0 {
+            let d = local_day_number(e.played_at, offset_mins);
+            let b = day_buckets.entry(d).or_insert((0, 0));
+            b.0 = b.0.saturating_add(plays);
+            b.1 += secs;
+            let (h, _) = local_hm(e.played_at, offset_mins);
+            let bi = ((h as usize) / 4).min(5);
+            hour_buckets[bi].0 = hour_buckets[bi].0.saturating_add(plays);
+            hour_buckets[bi].1 += secs;
+        }
+    }
+
+    let unique_tracks = song_map.len();
+    let unique_artists = artist_map.len();
+
+    let mut top_songs: Vec<(Track, u32, u64)> = song_map.into_values().collect();
+    top_songs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.title.cmp(&b.0.title)));
+    top_songs.truncate(10);
+
+    let mut top_artists: Vec<RecapArtist> = artist_map.into_values().collect();
+    top_artists.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| b.secs.cmp(&a.secs)).then_with(|| a.name.cmp(&b.name)));
+    top_artists.truncate(8);
+
+    let mut top_albums: Vec<RecapAlbum> = album_map.into_values().collect();
+    top_albums.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| a.name.cmp(&b.name)));
+    top_albums.truncate(8);
+
+    const DAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const DAYS_FULL: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const HOUR_LABELS: [&str; 6] = ["00-04", "04-08", "08-12", "12-16", "16-20", "20-24"];
+
+    let (bars, peak_label, peak_sub) = if range == RecapRange::Today {
+        let bars: Vec<(String, u32, u64)> = HOUR_LABELS
+            .iter()
+            .zip(hour_buckets.iter())
+            .map(|(lbl, &(p, s))| ((*lbl).to_owned(), p, s))
+            .collect();
+        let best = bars.iter().enumerate().max_by_key(|(_, b)| (b.1, b.2)).map(|(i, _)| i);
+        match best.filter(|&i| bars[i].1 > 0) {
+            Some(i) => (
+                bars.clone(),
+                format!("{}:00 - {}:00", i * 4, (i + 1) * 4),
+                format!("{} plays", bars[i].1),
+            ),
+            None => (bars, "-".to_owned(), "No plays yet".to_owned()),
+        }
+    } else {
+        let mut bars = Vec::with_capacity(7);
+        let mut best: Option<(usize, i64, u32, u64)> = None;
+        for (i, d) in ((today - 6)..=today).enumerate() {
+            let wd_idx = (d + 4).rem_euclid(7) as usize;
+            let (p, s) = day_buckets.get(&d).copied().unwrap_or((0, 0));
+            if best.is_none_or(|(_, _, bp, bs)| (p, s) > (bp, bs)) {
+                best = Some((i, d, p, s));
+            }
+            bars.push((DAYS_SHORT[wd_idx].to_owned(), p, s));
+        }
+        match best.filter(|b| b.2 > 0) {
+            Some((_, d, p, _)) => {
+                let wd_idx = (d + 4).rem_euclid(7) as usize;
+                (bars, DAYS_FULL[wd_idx].to_owned(), format!("{p} plays"))
+            }
+            None => (bars, "-".to_owned(), "No plays yet".to_owned()),
+        }
+    };
+
+    RecapStats {
+        total_plays,
+        total_secs,
+        unique_tracks,
+        unique_artists,
+        top_songs,
+        top_artists,
+        top_albums,
+        bars,
+        peak_label,
+        peak_sub,
     }
 }
 
@@ -446,6 +669,12 @@ pub struct App {
     search_podcasts_loading: bool,
     /// Local recently played music entries (newest first, persisted to `recent.json`).
     recent_tracks: Vec<RecentEntry>,
+    /// Selected range chip on the Recap view.
+    recap_range: RecapRange,
+    /// Active song tracked for elapsed listening-seconds accumulation into `recent_tracks`.
+    recent_active_id: Option<String>,
+    recent_accum_secs: f64,
+    recent_last_tick: f64,
     /// True while playing an isolated podcast episode so music radio autoplay stays off.
     suppress_autoplay: bool,
     /// Albums and playlists opened lately, so going back to one shows it at once (and
@@ -578,6 +807,8 @@ pub struct App {
     appearance: theme::Appearance,
     anim_bg: bool,
     reactive_bg: bool,
+    /// Gentle beat/bass pulse + floating drift on Now Playing album artwork.
+    beat_cover: bool,
     /// Apple's moving album art. Off unless asked for: a sleeve needs a decoder, a
     /// frame and a texture each, and they add up while the music plays.
     animated_artwork: bool,
@@ -634,6 +865,9 @@ pub struct App {
     lyric_clock: lyric_prefs::Clock,
     /// Rotation of a "record" cover (radians); advances only while playing.
     record_angle: f64,
+    /// Smoothed beat pulse & slow drift phase for LastWave-style Now Playing cover motion.
+    cover_beat: f32,
+    cover_phase: f64,
 
     // account / misc
     logged_in: bool,
@@ -847,6 +1081,10 @@ impl App {
             search_podcasts: None,
             search_podcasts_loading: false,
             recent_tracks,
+            recap_range: RecapRange::default(),
+            recent_active_id: None,
+            recent_accum_secs: 0.0,
+            recent_last_tick: 0.0,
             suppress_autoplay: false,
             lists: Lists::default(),
             artist: None,
@@ -972,6 +1210,7 @@ impl App {
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
             anim_bg: get("anim_bg").is_none_or(|v| v == "1"),
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
+            beat_cover: get("beat_cover").is_none_or(|v| v == "1"),
             animated_artwork: get("animated_artwork").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
@@ -1005,6 +1244,8 @@ impl App {
             lyric_view: Default::default(),
             lyric_clock: Default::default(),
             record_angle: 0.0,
+            cover_beat: 0.0,
+            cover_phase: 0.0,
             logged_in,
             signing_in: Default::default(),
             transfer: transfer_handle,
@@ -1036,6 +1277,8 @@ impl App {
         }
         match std::env::var("YTM_PAGE").as_deref() {
             Ok("home") => app.go(Page::Home),
+            Ok("recent") => app.go(Page::RecentlyPlayed),
+            Ok("recap") => app.go(Page::Recap),
             Ok("new") | Ok("explore") => app.go(Page::New),
             Ok("library") => app.go(Page::Library(LibTab::Playlists)),
             Ok("uploads") => app.go(Page::Library(LibTab::Uploads)),
@@ -1166,6 +1409,7 @@ impl App {
             }
             Page::Artist(id) => Some(Req::Artist(id.clone())),
             Page::Library(LibTab::History) if self.logged_in => Some(Req::History),
+            Page::Library(LibTab::Recap) => None,
             Page::Library(LibTab::Uploads) if self.logged_in => Some(Req::Uploads),
             Page::Library(LibTab::Songs) => {
                 if self.logged_in {
@@ -1183,6 +1427,7 @@ impl App {
             Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
             Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),
             Page::Library(LibTab::History) => self.history.is_some(),
+            Page::Library(LibTab::Recap) => true,
             Page::Library(LibTab::Uploads) => self.uploads.is_some(),
             Page::Library(LibTab::Songs) => self.opened(LIKED_MUSIC).is_some(),
             Page::Library(_) => self.library.is_some(),
@@ -1430,24 +1675,7 @@ impl App {
         false
     }
 
-    /// Record a played music track into local Recently Played (`recent.json`, max 100 entries).
-    /// Deduplicates plays of the same song within the same local calendar day while keeping
-    /// earlier days intact so day grouping stays clean.
-    pub(super) fn record_recent(&mut self, track: &Track) {
-        if self.suppress_autoplay || track.id.is_empty() {
-            return;
-        }
-        let now_secs = now_unix_secs();
-        let offset = crate::ytmapi::utc_offset_minutes();
-        let today = local_day_number(now_secs, offset);
-        self.recent_tracks.retain(|e| {
-            if e.track.id != track.id {
-                return true;
-            }
-            e.played_at > 0 && local_day_number(e.played_at, offset) != today
-        });
-        self.recent_tracks.insert(0, RecentEntry { track: track.clone(), played_at: now_secs });
-        self.recent_tracks.truncate(100);
+    fn save_recent(&self) {
         let path = self.backend.data_dir().join("recent.json");
         if let Ok(json) = serde_json::to_string(&self.recent_tracks) {
             std::thread::spawn(move || {
@@ -1456,9 +1684,78 @@ impl App {
         }
     }
 
+    fn flush_recent_time(&mut self) {
+        let secs = self.recent_accum_secs.floor() as u64;
+        if secs == 0 {
+            return;
+        }
+        self.recent_accum_secs -= secs as f64;
+        let Some(id) = self.recent_active_id.as_deref() else { return };
+        let now_secs = now_unix_secs();
+        let offset = crate::ytmapi::utc_offset_minutes();
+        let today = local_day_number(now_secs, offset);
+        if let Some(entry) = self.recent_tracks.iter_mut().find(|e| {
+            e.track.id == id && (e.played_at == 0 || local_day_number(e.played_at, offset) == today)
+        }) {
+            entry.listened_secs = entry.listened_secs.saturating_add(secs);
+            self.save_recent();
+        }
+    }
+
+    fn tick_recent_time(&mut self, now: f64) {
+        let dt = if self.recent_last_tick > 0.0 {
+            (now - self.recent_last_tick).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.recent_last_tick = now;
+        if self.playing() && !self.suppress_autoplay && self.recent_active_id.is_some() {
+            self.recent_accum_secs += dt;
+            if self.recent_accum_secs >= 10.0 {
+                self.flush_recent_time();
+            }
+        }
+    }
+
+    /// Record a played music track into local Recently Played (`recent.json`, max 5,000 entries).
+    /// Keeps all distinct calendar days (so `Today` is never capped at 100) and tracks per-day
+    /// play counts + listening duration for Recap.
+    pub(super) fn record_recent(&mut self, track: &Track) {
+        if self.suppress_autoplay || track.id.is_empty() {
+            return;
+        }
+        self.flush_recent_time();
+        let now_secs = now_unix_secs();
+        let offset = crate::ytmapi::utc_offset_minutes();
+        let today = local_day_number(now_secs, offset);
+        let mut plays = 1u32;
+        let mut listened_secs = 0u64;
+        if let Some(idx) = self.recent_tracks.iter().position(|e| {
+            e.track.id == track.id && (e.played_at == 0 || local_day_number(e.played_at, offset) == today)
+        }) {
+            let prev = self.recent_tracks.remove(idx);
+            plays = if prev.played_at == 0 || now_secs.saturating_sub(prev.played_at) >= 15 {
+                prev.plays.saturating_add(1)
+            } else {
+                prev.plays.max(1)
+            };
+            listened_secs = prev.listened_secs;
+        }
+        self.recent_tracks.insert(
+            0,
+            RecentEntry { track: track.clone(), played_at: now_secs, plays, listened_secs },
+        );
+        self.recent_tracks.truncate(RECENT_MAX);
+        self.recent_active_id = Some(track.id.clone());
+        self.recent_accum_secs = 0.0;
+        self.save_recent();
+    }
+
     /// Clear local Recently Played history.
     pub(super) fn clear_recent(&mut self) {
         self.recent_tracks.clear();
+        self.recent_active_id = None;
+        self.recent_accum_secs = 0.0;
         let path = self.backend.data_dir().join("recent.json");
         std::thread::spawn(move || {
             let _ = std::fs::remove_file(path);
@@ -1529,6 +1826,7 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         self.sync_look();
         self.pump(now);
+        self.tick_recent_time(now);
         self.skip_segments(ctx, now);
         // System media controls and taskbar buttons follow the player however it changed.
         let playing = self.playing() || self.buffering;
@@ -1844,6 +2142,7 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.flush_recent_time();
         if std::env::var_os("YTM_MUTE").is_none() {
             storage.set_string("volume", self.audio.volume().to_string());
         }
@@ -1929,6 +2228,7 @@ impl eframe::App for App {
         }
         storage.set_string("anim_bg", b(self.anim_bg));
         storage.set_string("reactive_bg", b(self.reactive_bg));
+        storage.set_string("beat_cover", b(self.beat_cover));
         storage.set_string("animated_artwork", b(self.animated_artwork));
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
@@ -2376,5 +2676,58 @@ mod session_tests {
         assert_eq!(recent_day_label(fri_utc - 2 * 86_400, fri_utc, wib), "Wednesday, Dec 2");
         assert_eq!(recent_day_label(fri_utc - 10 * 86_400, fri_utc, wib), "Nov 24");
         assert_eq!(recent_day_label(fri_utc - 375 * 86_400, fri_utc, wib), "Nov 24, 2025");
+
+        // v2.0.4 RecentEntry JSON without plays/listened_secs migrates cleanly.
+        let v204 = r#"[{"track":{"id":"s1","title":"Song 1","artists":[{"name":"Artist A","id":"UCa"}],"album":{"name":"Album X","id":"MPRE1"},"duration":200,"thumbs":[],"track_nr":null,"plays":null},"played_at":1796390000}]"#;
+        let entries = parse_recent_json(v204);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].plays, 1);
+        assert_eq!(entries[0].listened_secs, 0);
+
+        // Recap stats aggregation & 7-day bars.
+        let sample = vec![
+            RecentEntry {
+                track: Track {
+                    id: "a".into(),
+                    title: "Alpha".into(),
+                    artists: vec![crate::model::Link { name: "Artist 1".into(), id: Some("A1".into()) }],
+                    album: Some(crate::model::Link { name: "Album 1".into(), id: Some("AL1".into()) }),
+                    duration: Some(180),
+                    thumbs: vec![],
+                    track_nr: None,
+                    plays: None,
+                    music_video: false,
+                },
+                played_at: fri_utc - 600,
+                plays: 3,
+                listened_secs: 540,
+            },
+            RecentEntry {
+                track: Track {
+                    id: "b".into(),
+                    title: "Beta".into(),
+                    artists: vec![crate::model::Link { name: "Artist 2".into(), id: None }],
+                    album: None,
+                    duration: Some(120),
+                    thumbs: vec![],
+                    track_nr: None,
+                    plays: None,
+                    music_video: false,
+                },
+                played_at: fri_utc - 86_400,
+                plays: 1,
+                listened_secs: 0,
+            },
+        ];
+        let stats = compute_recap(&sample, RecapRange::Week, fri_utc, wib);
+        assert_eq!(stats.total_plays, 4);
+        assert_eq!(stats.total_secs, 660);
+        assert_eq!(stats.unique_tracks, 2);
+        assert_eq!(stats.unique_artists, 2);
+        assert_eq!(stats.top_songs[0].0.id, "a");
+        assert_eq!(stats.top_artists[0].name, "Artist 1");
+        assert_eq!(stats.bars.len(), 7);
+        assert_eq!(stats.bars[6].1, 3);
+        assert_eq!(stats.bars[5].1, 1);
     }
 }

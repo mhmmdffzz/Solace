@@ -6,7 +6,7 @@
 ;   iscc /DArm64 installer\solace.iss  ->  solace-setup-<version>-arm64.exe
 
 #define AppName "Solace"
-#define AppVersion "2.0.4"
+#define AppVersion "2.0.5"
 #define AppExe "Solace.exe"
 #ifdef Arm64
   #define Arch "arm64"

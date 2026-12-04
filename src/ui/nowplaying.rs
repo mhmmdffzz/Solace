@@ -312,6 +312,27 @@ fn art_side(cs: &crate::preset::CoverStyle, col: Rect) -> f32 {
     (col.width() * 0.82 * cs.size.clamp(0.5, 1.35)).min(col.height() - 190.0).max(160.0)
 }
 
+#[derive(Clone)]
+struct VinylScrub {
+    prev_angle: f64,
+    start_pos: f64,
+    target_pos: f64,
+    track_id: String,
+}
+
+fn wrap_pi(delta: f64) -> f64 {
+    (delta + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+}
+
+/// Maps pointer angle movement around the vinyl disc 1:1 to song seconds (`spin_secs` per revolution).
+fn vinyl_scrub_step(prev_angle: f64, cur_angle: f64, prev_pos: f64, total: f64, spin_secs: f64) -> (f64, f64) {
+    let dtheta = wrap_pi(cur_angle - prev_angle);
+    let secs_per_rad = spin_secs.max(4.0) / std::f64::consts::TAU;
+    let next_pos = (prev_pos + dtheta * secs_per_rad).clamp(0.0, total.max(0.0));
+    let applied_rad = if secs_per_rad > 0.0 { (next_pos - prev_pos) / secs_per_rad } else { 0.0 };
+    (applied_rad, next_pos)
+}
+
 /// The sleeve: art, title and artists, the seek line with its two times, then the
 /// transport — the order the reference keeps them in. `px`: the size to fetch the image
 /// at (fixed while the column glides).
@@ -321,53 +342,208 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     // A handoff's outgoing song is still what's heard: its star, menu and seek are its own.
     let hold = app.mix_hold().map(|h| (h.total, h.mix, app.mix_hold_pos(h)));
     let heard = if hold.is_some() { track.clone() } else { app.playing_track().cloned().unwrap_or_else(|| track.clone()) };
+    let status = app.audio.status.clone();
+    let held = hold.is_some();
+    let (total, mix) = match &hold {
+        Some((total, mix, _)) => (*total, *mix),
+        None => {
+            let total = status
+                .duration()
+                .map(|d| d.as_secs_f32())
+                .or(track.duration.map(|d| d as f32))
+                .unwrap_or(0.0);
+            let next = app.queue.upcoming().is_some() || app.autoplay;
+            let mix = match (total > 0.0, next, app.queue.repeat) {
+                (true, true, repeat) if repeat != Repeat::One => {
+                    status.mix_secs(status.duration().or_else(|| track.duration.map(|s| std::time::Duration::from_secs(s as u64)))).min(total * 0.5)
+                }
+                _ => 0.0,
+            };
+            (total, mix)
+        }
+    };
+    let smooth = match &hold {
+        Some((_, _, pos)) => *pos,
+        None => status.position_smooth().as_secs_f32(),
+    };
     let cs = app.np_cover();
     let side = art_side(cs, col);
     let art = Rect::from_center_size(pos2(col.center().x, col.top() + side / 2.0 + (col.height() - side - 190.0).max(0.0) * 0.42), Vec2::splat(side));
     let round = cs.shape != Shape::Rounded;
-    let radius = if round { side / 2.0 } else { cs.radius.clamp(0.0, side / 2.0) };
+    let is_record = cs.shape == Shape::Record;
+
+    // Interactive Vinyl turntable scrub (1:1 per second circular drag).
+    let mut vinyl_scrubbing = false;
+    let mut active_scrub: Option<VinylScrub> = None;
+    let vkey = egui::Id::unique("np-vinyl-scrub-state");
+    if is_record {
+        let vresp = ui.interact(art, ui.scope_id().with("np-vinyl-scrub"), if total > 0.0 && !held { Sense::drag() } else { Sense::hover() });
+        let vcenter = art.center();
+        let outer_r = side / 2.0;
+        let dead_r = (side * 0.06).max(10.0);
+        let in_disc = |p: egui::Pos2| {
+            let dist = p.distance(vcenter);
+            dist >= dead_r && dist <= outer_r
+        };
+        if let Some(mut st) = ui.ctx().data(|d| d.get_temp::<VinylScrub>(vkey)) {
+            if st.track_id != track.id || held || total <= 0.0 {
+                ui.ctx().data_mut(|d| d.remove_temp::<VinylScrub>(vkey));
+                app.seek_drag = None;
+            } else if vresp.dragged() {
+                if let Some(p) = vresp.interact_pointer_pos()
+                    && p.distance(vcenter) >= dead_r
+                {
+                    let cur_angle = (p.y - vcenter.y).atan2(p.x - vcenter.x) as f64;
+                    let (applied_rad, next_pos) = vinyl_scrub_step(st.prev_angle, cur_angle, st.target_pos, total as f64, cs.spin_secs as f64);
+                    app.record_angle = (app.record_angle + applied_rad).rem_euclid(std::f64::consts::TAU);
+                    st.prev_angle = cur_angle;
+                    st.target_pos = next_pos;
+                }
+                vinyl_scrubbing = true;
+                active_scrub = Some(st.clone());
+                app.seek_drag = Some(st.target_pos as f32);
+                ui.ctx().data_mut(|d| d.insert_temp(vkey, st));
+                ui.ctx().request_repaint();
+            } else {
+                let target = st.target_pos as f32;
+                ui.ctx().data_mut(|d| d.remove_temp::<VinylScrub>(vkey));
+                app.seek_drag = None;
+                app.actions.push(Action::Seek(target));
+            }
+        } else if vresp.drag_started()
+            && total > 0.0
+            && !held
+            && let Some(p) = vresp.interact_pointer_pos()
+            && in_disc(p)
+        {
+            let cur_angle = (p.y - vcenter.y).atan2(p.x - vcenter.x) as f64;
+            let st = VinylScrub {
+                prev_angle: cur_angle,
+                start_pos: smooth as f64,
+                target_pos: smooth as f64,
+                track_id: track.id.clone(),
+            };
+            vinyl_scrubbing = true;
+            active_scrub = Some(st.clone());
+            app.seek_drag = Some(smooth);
+            ui.ctx().data_mut(|d| d.insert_temp(vkey, st));
+            ui.ctx().request_repaint();
+        }
+        if vinyl_scrubbing {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if total > 0.0
+            && !held
+            && vresp.hovered()
+            && vresp.hover_pos().is_some_and(in_disc)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    } else if ui.ctx().data(|d| d.get_temp::<VinylScrub>(vkey)).is_some() {
+        ui.ctx().data_mut(|d| d.remove_temp::<VinylScrub>(vkey));
+        app.seek_drag = None;
+    }
+
+    // LastWave-style beat-synced cover pulse & gentle floating drift (disabled in Low-spec mode).
+    let playing = app.playing();
+    let beat_on = !app.low_spec && app.beat_cover;
+    let play_k = if beat_on { theme::anim_bool(ui.ctx(), "np-cover-play", playing, 0.35) } else { 1.0 };
+    let dt = ui.input(|i| i.stable_dt).min(0.05);
+    let target_beat = if beat_on && playing && !vinyl_scrubbing {
+        (status.bass_level() * 0.78 + status.level() * 0.22).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let smooth_k = if target_beat > app.cover_beat {
+        1.0 - (-dt * 18.0).exp()
+    } else {
+        1.0 - (-dt * 6.5).exp()
+    };
+    app.cover_beat += (target_beat - app.cover_beat) * smooth_k;
+    if beat_on && playing && !vinyl_scrubbing {
+        app.cover_phase = (app.cover_phase + dt as f64 * (0.9 + app.cover_beat as f64 * 1.4)) % (std::f64::consts::TAU * 100.0);
+        ui.ctx().request_repaint();
+    } else if beat_on && app.cover_beat > 0.002 {
+        ui.ctx().request_repaint();
+    }
+    let (art_draw, uv_zoom) = if beat_on && !round {
+        let scale = (0.94 + 0.06 * play_k) * (1.0 + app.cover_beat * 0.036 * play_k);
+        let float_off = vec2(
+            (app.cover_phase * 0.7).sin() as f32 * 2.0 * play_k,
+            (app.cover_phase * 1.1).cos() as f32 * 3.5 * play_k,
+        );
+        (
+            Rect::from_center_size(art.center() + float_off, Vec2::splat(side * scale)),
+            1.0 + (0.03 + app.cover_beat * 0.045) * play_k,
+        )
+    } else if beat_on && round && !vinyl_scrubbing {
+        let scale = 1.0 + app.cover_beat * 0.022 * play_k;
+        (Rect::from_center_size(art.center(), Vec2::splat(side * scale)), 1.0)
+    } else {
+        (art, 1.0)
+    };
+    let draw_side = art_draw.width();
+    let radius = if round { draw_side / 2.0 } else { cs.radius.clamp(0.0, draw_side / 2.0) };
     let cr = egui::CornerRadius::same(radius.min(255.0) as u8);
     if cs.glow > 0.0 {
         let s = egui::epaint::Shadow { offset: [0, 16], blur: 90, spread: 6, color: theme::with_alpha(app.accent_color(), cs.glow.min(1.0) * 0.7) };
-        ui.painter().add(s.as_shape(art, cr));
+        ui.painter().add(s.as_shape(art_draw, cr));
     }
     if cs.shadow > 0.0 {
-        widgets::soft_shadow(ui, art, radius.min(255.0), 60.0, cs.shadow.min(1.0));
+        widgets::soft_shadow(ui, art_draw, radius.min(255.0), 60.0, cs.shadow.min(1.0));
     }
     let tint = Color32::from_gray((cs.brightness.clamp(0.1, 1.0) * 255.0) as u8);
     if round {
-        if cs.shape == Shape::Record && app.playing() {
+        if is_record && playing && !vinyl_scrubbing {
             let dt = ui.input(|i| i.stable_dt).min(0.1) as f64;
             app.record_angle = (app.record_angle + dt * std::f64::consts::TAU / cs.spin_secs.max(4.0) as f64) % std::f64::consts::TAU;
         }
-        let angle = if cs.shape == Shape::Record { app.record_angle as f32 } else { 0.0 };
-        widgets::paint_disc(ui, egui::Id::unique("np-art"), art.center(), side / 2.0, &track.thumbs, angle, tint, px);
-        if cs.shape == Shape::Record {
+        let angle = if is_record { app.record_angle as f32 } else { 0.0 };
+        widgets::paint_disc(ui, egui::Id::unique("np-art"), art_draw.center(), draw_side / 2.0, &track.thumbs, angle, tint, px);
+        if is_record {
             // Vinyl: faint grooves and a spindle hole.
             let p = ui.painter();
             for i in 1..6 {
-                p.circle_stroke(art.center(), side / 2.0 * (0.42 + i as f32 * 0.1), egui::Stroke::new(1.0, theme::shade(0.18)));
+                p.circle_stroke(art_draw.center(), draw_side / 2.0 * (0.42 + i as f32 * 0.1), egui::Stroke::new(1.0, theme::shade(0.18)));
             }
-            p.circle_filled(art.center(), side * 0.09, theme::shade(0.35));
-            p.circle_filled(art.center(), side * 0.022, Color32::from_rgb(10, 10, 12));
+            p.circle_filled(art_draw.center(), draw_side * 0.09, theme::shade(0.35));
+            p.circle_filled(art_draw.center(), draw_side * 0.022, Color32::from_rgb(10, 10, 12));
+            let scrub_vis = theme::anim_bool(ui.ctx(), "np-vinyl-scrub-vis", vinyl_scrubbing, 0.14);
+            if scrub_vis > 0.01 {
+                p.circle_stroke(art_draw.center(), draw_side / 2.0 + 1.5, egui::Stroke::new(2.0, theme::with_alpha(app.accent_color(), 0.72 * scrub_vis)));
+            }
+            if let Some(st) = &active_scrub {
+                let delta = st.target_pos - st.start_pos;
+                let sign = if delta > 0.4 { "+" } else if delta < -0.4 { "-" } else { "" };
+                let label = if sign.is_empty() {
+                    super::fmt_time(st.target_pos.round() as u32)
+                } else {
+                    format!("{sign}{} · {}", super::fmt_time(delta.abs().round() as u32), super::fmt_time(st.target_pos.round() as u32))
+                };
+                let g = widgets::galley(ui, &label, theme::semibold(12.0), Color32::WHITE, 180.0);
+                let pill_w = g.size().x + 28.0;
+                let pill_rect = Rect::from_center_size(pos2(art_draw.center().x, art_draw.bottom() - draw_side * 0.14), vec2(pill_w, 26.0));
+                p.rect(pill_rect, 13.0, theme::shade(0.76), egui::Stroke::new(1.0, theme::glass(0.24)), egui::StrokeKind::Inside);
+                p.circle_filled(pos2(pill_rect.left() + 11.0, pill_rect.center().y), 3.0, app.accent_color());
+                p.galley(pos2(pill_rect.left() + 19.0, pill_rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            }
         }
     } else {
-        widgets::paint_cover_xfade_px(ui, egui::Id::unique("np-art"), art, &track.thumbs, radius, 1.0, px);
+        widgets::paint_cover_xfade_px(ui, egui::Id::unique("np-art"), art_draw, &track.thumbs, radius, uv_zoom, px);
         // Apple's motion sleeve, over the still until its first frame arrives.
         if let Some(album) = track.album.as_ref().map(|a| a.name.clone()).filter(|a| !a.is_empty()) {
             let artist = track.artists.first().map(|a| a.name.clone()).unwrap_or_else(|| track.artist_line());
             app.apple_cover(&album, &artist, Some(&track.title));
             if let Some(s) = app.apple_sprite(ui.ctx(), &album, &artist, Some(&track.title), px) {
-                widgets::paint_motion(ui, art, radius, &s);
+                widgets::paint_motion(ui, art_draw, radius, &s);
             }
         }
         if cs.brightness < 0.99 {
-            ui.painter().rect_filled(art, cr, theme::shade(1.0 - cs.brightness));
+            ui.painter().rect_filled(art_draw, cr, theme::shade(1.0 - cs.brightness));
         }
     }
     // A handoff still shows the outgoing song; the stats are the incoming one's.
     if hold.is_none() {
-        nerd_stats(app, ui, art, round);
+        nerd_stats(app, ui, art_draw, round);
     }
     // Title and artists: 17 semibold over 15 secondary, left-aligned to the art.
     let w = side;
@@ -436,30 +612,6 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     options_menu(app, ui, options, &heard, app.np_tab == NpTab::Lyrics && !no_lyrics);
 
     // Seek: a 4 px line that grows under the pointer, its times below.
-    let status = app.audio.status.clone();
-    let held = hold.is_some();
-    let (total, mix) = match &hold {
-        Some((total, mix, _)) => (*total, *mix),
-        None => {
-            let total = status
-                .duration()
-                .map(|d| d.as_secs_f32())
-                .or(track.duration.map(|d| d as f32))
-                .unwrap_or(0.0);
-            let next = app.queue.upcoming().is_some() || app.autoplay;
-            let mix = match (total > 0.0, next, app.queue.repeat) {
-                (true, true, repeat) if repeat != Repeat::One => {
-                    status.mix_secs(status.duration().or_else(|| track.duration.map(|s| std::time::Duration::from_secs(s as u64)))).min(total * 0.5)
-                }
-                _ => 0.0,
-            };
-            (total, mix)
-        }
-    };
-    let smooth = match &hold {
-        Some((_, _, pos)) => *pos,
-        None => status.position_smooth().as_secs_f32(),
-    };
     let pos = app.seek_drag.unwrap_or(smooth).min(total.max(0.0));
     let hit = Rect::from_min_size(pos2(x0, info_y + 55.0), vec2(w, 16.0));
     // Held for the handoff's first half: its last stretch is where the pointer is,
@@ -1636,4 +1788,35 @@ fn mini_text(ui: &mut Ui, text: &str, on: bool, tip: &str) -> egui::Response {
 
 fn lang_name(code: &str) -> &str {
     super::lyric_prefs::LANGUAGES.iter().find(|(c, _)| *c == code).map_or(code, |(_, n)| n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vinyl_scrub_maps_one_second_per_six_degrees_and_clamps() {
+        // 60 s per revolution -> 6° == 1.0 s clockwise forward.
+        let deg6 = 6.0_f64.to_radians();
+        let (rad, pos) = vinyl_scrub_step(0.0, deg6, 30.0, 180.0, 60.0);
+        assert!((rad - deg6).abs() < 1e-6);
+        assert!((pos - 31.0).abs() < 1e-4);
+
+        // Wrap smoothly across ±pi boundary (+0.2 rad clockwise).
+        let a0 = std::f64::consts::PI - 0.1;
+        let a1 = -std::f64::consts::PI + 0.1;
+        let (rad_wrap, pos_wrap) = vinyl_scrub_step(a0, a1, 10.0, 180.0, 60.0);
+        assert!((rad_wrap - 0.2).abs() < 1e-6);
+        assert!(pos_wrap > 10.0);
+
+        // Counter-clockwise past 0:00 stops physically at 0 and emits 0 rotation.
+        let (rad_zero, pos_zero) = vinyl_scrub_step(0.5, 0.0, 0.0, 180.0, 60.0);
+        assert_eq!(rad_zero, 0.0);
+        assert_eq!(pos_zero, 0.0);
+
+        // Clockwise past track end stops physically at duration.
+        let (rad_end, pos_end) = vinyl_scrub_step(0.0, 0.5, 180.0, 180.0, 60.0);
+        assert_eq!(rad_end, 0.0);
+        assert_eq!(pos_end, 180.0);
+    }
 }

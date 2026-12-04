@@ -62,6 +62,7 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         match &page {
             Page::Home => home(app, ui, now),
             Page::RecentlyPlayed => recently_played(app, ui, now),
+            Page::Recap => recap_page(app, ui, now),
             Page::New => new(app, ui, now),
             Page::Search(q) => search(app, ui, q, now),
             Page::Album(id) | Page::Playlist(id) => collection(app, ui, id, now),
@@ -417,7 +418,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 })
                 .collect()
         };
-        let (mut l, mut r, mut show_more) = (false, false, false);
+        let (mut l, mut r, mut show_more, mut open_recap) = (false, false, false, false);
         ui.add_space(34.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Recently played").font(theme::bold(21.0)).color(theme::text()));
@@ -428,11 +429,17 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 if pill(ui, "Show more", Some(icon::CHEVRON_RIGHT), false).clicked() {
                     show_more = true;
                 }
+                ui.add_space(6.0);
+                if pill(ui, "Recap", Some(icon::SPARKLES), false).clicked() {
+                    open_recap = true;
+                }
             });
         });
         ui.add_space(14.0);
         if show_more {
             app.actions.push(Action::Go(Page::RecentlyPlayed));
+        } else if open_recap {
+            app.actions.push(Action::Go(Page::Recap));
         }
         let nudge = r as i32 - l as i32;
         let tile = feed_tile(ui, true);
@@ -530,6 +537,9 @@ fn recently_played(app: &mut App, ui: &mut Ui, now: f64) {
         if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
             app.actions.push(Action::PlayShuffled(all_tracks.clone()));
         }
+        if pill(ui, "Recap", Some(icon::SPARKLES), false).clicked() {
+            app.actions.push(Action::Go(Page::Recap));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if pill(ui, "Clear history", Some(icon::TRASH_2), false).clicked() {
                 clear = true;
@@ -542,15 +552,15 @@ fn recently_played(app: &mut App, ui: &mut Ui, now: f64) {
     }
     let now_secs = super::now_unix_secs();
     let offset = crate::ytmapi::utc_offset_minutes();
-    let mut groups: Vec<(String, Vec<(usize, u64)>)> = Vec::new();
+    let mut groups: Vec<(String, Vec<(usize, u64, u32)>)> = Vec::new();
     for (idx, entry) in app.recent_tracks.iter().enumerate() {
         let label = super::recent_day_label(entry.played_at, now_secs, offset);
         if let Some((last_label, items)) = groups.last_mut()
             && *last_label == label
         {
-            items.push((idx, entry.played_at));
+            items.push((idx, entry.played_at, entry.plays));
         } else {
-            groups.push((label, vec![(idx, entry.played_at)]));
+            groups.push((label, vec![(idx, entry.played_at, entry.plays)]));
         }
     }
     let rows = Rows::new(app, now);
@@ -559,7 +569,11 @@ fn recently_played(app: &mut App, ui: &mut Ui, now: f64) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&day_label).font(theme::bold(17.5)).color(theme::text()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let count = if items.len() == 1 { "1 song".to_owned() } else { format!("{} songs", items.len()) };
+                let count = if items.len() == 1 {
+                    "1 song".to_owned()
+                } else {
+                    format!("{} songs", thousands(items.len() as u64))
+                };
                 ui.label(RichText::new(count).font(theme::regular(12.5)).color(theme::text_faint()));
             });
         });
@@ -567,20 +581,300 @@ fn recently_played(app: &mut App, ui: &mut Ui, now: f64) {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().rect_filled(line, 0.0, theme::glass(0.08));
         ui.add_space(6.0);
-        for (flat_idx, played_at) in items {
+        let exp_key = egui::Id::new(("recent-day-exp", &day_label));
+        let expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_key).unwrap_or(false));
+        let show_len = if expanded || items.len() <= 30 { items.len() } else { 30 };
+        for &(flat_idx, played_at, plays) in &items[..show_len] {
             ui.push_id(("recent-row", flat_idx), |ui| {
                 let t = &all_tracks[flat_idx];
                 let o = rows.opts(&app.liked, t, None, true);
                 let mut resp = track_row(ui, t, &o, &mut app.actions);
                 if played_at > 0 {
                     let (h, m) = super::local_hm(played_at, offset);
-                    resp = resp.on_hover_text(format!("Played at {h:02}:{m:02}"));
+                    let tip = if plays > 1 {
+                        format!("Played {plays}x · last at {h:02}:{m:02}")
+                    } else {
+                        format!("Played at {h:02}:{m:02}")
+                    };
+                    resp = resp.on_hover_text(tip);
                 }
                 if resp.clicked() {
                     app.actions.push(Action::Play(all_tracks.clone(), flat_idx));
                 }
             });
         }
+        if items.len() > 30 {
+            ui.add_space(4.0);
+            let label = if expanded {
+                "Show less".to_owned()
+            } else {
+                format!("Show all {} songs ({} more)", thousands(items.len() as u64), items.len() - 30)
+            };
+            if ui
+                .add(egui::Button::new(RichText::new(label).font(theme::regular(12.5)).color(theme::text_dim())).frame(false))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                ui.ctx().data_mut(|d| d.insert_temp(exp_key, !expanded));
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ recap
+
+fn fmt_duration_human(secs: u64) -> String {
+    let mins = secs / 60;
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if hours > 0 {
+        format!("{hours}h {rem_mins}m")
+    } else if mins > 0 {
+        format!("{mins}m")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn recap_page(app: &mut App, ui: &mut Ui, now: f64) {
+    page_title(ui, "Recap");
+    recap_body(app, ui, now);
+}
+
+fn recap_stat_card(ui: &mut Ui, width: f32, title: &str, value: &str, sub: &str, accent: Option<Color32>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 96.0), Sense::hover());
+    let fill = match accent {
+        Some(a) => theme::with_alpha(a, 0.14),
+        None => theme::glass(0.05),
+    };
+    let border = match accent {
+        Some(a) => theme::with_alpha(a, 0.35),
+        None => theme::glass(0.08),
+    };
+    ui.painter().rect(rect, 12.0, fill, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let x = rect.left() + 16.0;
+    let w = (rect.width() - 32.0).max(40.0);
+    widgets::text_at(ui, pos2(x, rect.top() + 14.0), title, theme::semibold(12.0), theme::text_dim(), w);
+    let val_col = accent.unwrap_or_else(theme::text);
+    widgets::text_at(ui, pos2(x, rect.top() + 36.0), value, theme::bold(24.0), val_col, w);
+    widgets::text_at(ui, pos2(x, rect.top() + 68.0), sub, theme::regular(12.0), theme::text_faint(), w);
+}
+
+fn recap_body(app: &mut App, ui: &mut Ui, now: f64) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for r in super::RecapRange::ALL {
+            if chip(ui, r.label(), app.recap_range == r).clicked() {
+                app.recap_range = r;
+            }
+        }
+    });
+    let now_secs = super::now_unix_secs();
+    let offset = crate::ytmapi::utc_offset_minutes();
+    let stats = super::compute_recap(&app.recent_tracks, app.recap_range, now_secs, offset);
+    if stats.total_plays == 0 {
+        ui.add_space(28.0);
+        ui.label(RichText::new("No listening stats for this period yet.").font(theme::semibold(15.0)).color(theme::text_dim()));
+        ui.add_space(6.0);
+        ui.label(RichText::new("Play a few songs and your local Recap cards, top artists, and daily chart will appear here.").color(theme::text_faint()));
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if app.recap_range != super::RecapRange::All && pill(ui, "View all time", Some(icon::SPARKLES), true).clicked() {
+                app.recap_range = super::RecapRange::All;
+            }
+            if pill(ui, "Back to Home", Some(icon::CHEVRON_LEFT), false).clicked() {
+                app.actions.push(Action::Go(Page::Home));
+            }
+        });
+        return;
+    }
+
+    let accent = app.accent_color();
+    let top_artist_sub = stats
+        .top_artists
+        .first()
+        .map_or_else(|| "Diverse picks".to_owned(), |a| format!("Top: {}", a.name));
+    let song_sub = format!("{} plays", thousands(stats.total_plays));
+    let time_sub = if stats.unique_tracks == 1 {
+        "1 unique song".to_owned()
+    } else {
+        format!("{} unique songs", thousands(stats.unique_tracks as u64))
+    };
+
+    ui.add_space(18.0);
+    let avail = ui.available_width();
+    let gap = 12.0;
+    let cards_data = [
+        ("Listening time", fmt_duration_human(stats.total_secs), time_sub, Some(accent)),
+        ("Songs played", thousands(stats.total_plays), song_sub, None),
+        ("Artists", thousands(stats.unique_artists as u64), top_artist_sub, None),
+        ("Peak activity", stats.peak_label.clone(), stats.peak_sub.clone(), None),
+    ];
+    if avail >= 680.0 {
+        let cw = (avail - gap * 3.0) / 4.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (title, val, sub, col) in &cards_data {
+                recap_stat_card(ui, cw, title, val, sub, *col);
+            }
+        });
+    } else {
+        let cw = ((avail - gap) / 2.0).max(120.0);
+        for pair in cards_data.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (title, val, sub, col) in pair {
+                    recap_stat_card(ui, cw, title, val, sub, *col);
+                }
+            });
+            ui.add_space(gap);
+        }
+    }
+
+    // Listening Activity bar chart card.
+    ui.add_space(18.0);
+    let chart_h = 164.0;
+    let (chart_rect, _) = ui.allocate_exact_size(vec2(avail, chart_h), Sense::hover());
+    ui.painter().rect(
+        chart_rect,
+        12.0,
+        theme::glass(0.05),
+        egui::Stroke::new(1.0, theme::glass(0.08)),
+        egui::StrokeKind::Inside,
+    );
+    widgets::text_at(
+        ui,
+        pos2(chart_rect.left() + 18.0, chart_rect.top() + 14.0),
+        if app.recap_range == super::RecapRange::Today { "Activity by hour" } else { "Last 7 days" },
+        theme::semibold(14.5),
+        theme::text(),
+        chart_rect.width() - 36.0,
+    );
+    let max_plays = stats.bars.iter().map(|b| b.1).max().unwrap_or(0).max(1);
+    let plot = Rect::from_min_max(
+        pos2(chart_rect.left() + 22.0, chart_rect.top() + 46.0),
+        pos2(chart_rect.right() - 22.0, chart_rect.bottom() - 32.0),
+    );
+    let n = stats.bars.len().max(1);
+    let slot_w = plot.width() / n as f32;
+    let bar_w = (slot_w * 0.44).clamp(14.0, 44.0);
+    for (i, (label, plays, secs)) in stats.bars.iter().enumerate() {
+        let cx = plot.left() + slot_w * (i as f32 + 0.5);
+        let frac = (*plays as f32) / (max_plays as f32);
+        let h = if *plays == 0 { 4.0 } else { (plot.height() * frac).max(8.0) };
+        let bar_rect = Rect::from_min_max(pos2(cx - bar_w * 0.5, plot.bottom() - h), pos2(cx + bar_w * 0.5, plot.bottom()));
+        let hit = Rect::from_min_max(pos2(cx - slot_w * 0.45, plot.top()), pos2(cx + slot_w * 0.45, chart_rect.bottom() - 8.0));
+        let resp = ui.interact(hit, ui.scope_id().with(("recap-bar", i)), Sense::hover());
+        let tip = if *plays == 0 {
+            format!("{label}: no plays")
+        } else {
+            format!("{label}: {} plays · {}", thousands(u64::from(*plays)), fmt_duration_human(*secs))
+        };
+        let hovered = resp.on_hover_text(tip).hovered();
+        let fill = if *plays == 0 {
+            theme::glass(0.08)
+        } else if hovered {
+            theme::lerp_color(accent, Color32::WHITE, 0.25)
+        } else {
+            theme::with_alpha(accent, 0.82)
+        };
+        ui.painter().rect_filled(bar_rect, (bar_w * 0.35).min(8.0), fill);
+        let lbl_col = if hovered { theme::text() } else { theme::text_faint() };
+        ui.painter().text(pos2(cx, chart_rect.bottom() - 16.0), Align2::CENTER_CENTER, label, theme::regular(11.5), lbl_col);
+    }
+
+    // Top Artists shelf.
+    if !stats.top_artists.is_empty() {
+        let artist_cards: Vec<Card> = stats
+            .top_artists
+            .iter()
+            .map(|a| Card {
+                title: a.name.clone(),
+                subtitle: format!("{} plays · {}", thousands(u64::from(a.plays)), fmt_duration_human(a.secs)),
+                thumbs: a.thumbs.clone(),
+                target: match &a.id {
+                    Some(id) => Target::Artist(id.clone()),
+                    None => Target::Song(a.sample_track.clone()),
+                },
+                round: true,
+                links: vec![],
+            })
+            .collect();
+        let (l, r) = shelf_header(ui, "Top artists", None, None, true);
+        let nudge = r as i32 - l as i32;
+        let tile = feed_tile(ui, true);
+        let acts = &mut app.actions;
+        let liked = &app.liked;
+        h_scroll(ui, "recap-top-artists", nudge, artist_cards.len(), tile, 20.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            for c in &artist_cards {
+                let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
+                card(ui, c, tile, is_liked, acts, None);
+            }
+        });
+    }
+
+    // Top Songs ranked list.
+    if !stats.top_songs.is_empty() {
+        let top_tracks: Vec<Track> = stats.top_songs.iter().map(|(t, _, _)| t.clone()).collect();
+        ui.add_space(30.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Top songs").font(theme::bold(21.0)).color(theme::text()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() {
+                    app.actions.push(Action::PlayShuffled(top_tracks.clone()));
+                }
+                ui.add_space(6.0);
+                if pill(ui, "Play", Some(icon::PLAY), true).clicked() {
+                    app.actions.push(Action::Play(top_tracks.clone(), 0));
+                }
+            });
+        });
+        ui.add_space(10.0);
+        let rows = Rows::new(app, now);
+        for (i, (t, plays, secs)) in stats.top_songs.iter().enumerate() {
+            ui.push_id(("recap-song", i), |ui| {
+                let o = rows.opts(&app.liked, t, Some(i + 1), true);
+                let mut resp = track_row(ui, t, &o, &mut app.actions);
+                resp = resp.on_hover_text(format!("{} plays · {}", thousands(u64::from(*plays)), fmt_duration_human(*secs)));
+                if resp.clicked() {
+                    app.actions.push(Action::Play(top_tracks.clone(), i));
+                }
+            });
+        }
+    }
+
+    // Top Albums shelf.
+    if !stats.top_albums.is_empty() {
+        let album_cards: Vec<Card> = stats
+            .top_albums
+            .iter()
+            .map(|a| Card {
+                title: a.name.clone(),
+                subtitle: format!("{} · {} plays", a.artist, thousands(u64::from(a.plays))),
+                thumbs: a.thumbs.clone(),
+                target: match &a.id {
+                    Some(id) => Target::Album(id.clone()),
+                    None => Target::Song(a.sample_track.clone()),
+                },
+                round: false,
+                links: vec![],
+            })
+            .collect();
+        let (l, r) = shelf_header(ui, "Top albums", None, None, true);
+        let nudge = r as i32 - l as i32;
+        let tile = feed_tile(ui, true);
+        let acts = &mut app.actions;
+        let liked = &app.liked;
+        h_scroll(ui, "recap-top-albums", nudge, album_cards.len(), tile, 20.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            for c in &album_cards {
+                let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
+                card(ui, c, tile, is_liked, acts, None);
+            }
+        });
     }
 }
 
@@ -1251,7 +1545,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        for (t, label) in [(LibTab::Playlists, "Playlists"), (LibTab::Songs, "Liked songs"), (LibTab::Albums, "Albums"), (LibTab::History, "History"), (LibTab::Uploads, "Uploads")] {
+        for (t, label) in [(LibTab::Playlists, "Playlists"), (LibTab::Songs, "Liked songs"), (LibTab::Albums, "Albums"), (LibTab::History, "History"), (LibTab::Recap, "Recap"), (LibTab::Uploads, "Uploads")] {
             if chip(ui, label, tab == t).clicked() {
                 // Tabs swap in place (no history entry); the current one refreshes.
                 if tab == t {
@@ -1275,6 +1569,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             let Some(h) = &app.history else { return };
             list(ui, &rows, &app.liked, h, true, plain, ListCtx { sel: &mut app.selection, page: &app.page, own: false }, &mut app.actions);
         }
+        LibTab::Recap => recap_body(app, ui, now),
         LibTab::Uploads => {
             ui.horizontal(|ui| {
                 if pill(ui, "Upload music", Some(icon::UPLOAD), true).clicked() {
@@ -1339,7 +1634,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                     card_grid(ui, &lib.playlists, &mut app.actions)
                 }
                 LibTab::Albums => card_grid(ui, &lib.albums, &mut app.actions),
-                LibTab::Songs | LibTab::History | LibTab::Uploads => unreachable!(),
+                LibTab::Songs | LibTab::History | LibTab::Recap | LibTab::Uploads => unreachable!(),
             }
         }
     }
@@ -2176,7 +2471,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
     } else {
         format!("{preset_name} · {} · {accent_label}", app.np_stage.short_label())
     };
-    let keywords = "appearance theme solace glass midnight apple music stage now playing recover burn vinyl spinning record hero modern player youtube tv eblp even better lyrics plus focus opacity karaoke accent color pure white animated background pulse music animated artwork font hidden playlists stats for nerds artist pages signature service";
+    let keywords = "appearance theme solace glass midnight apple music stage now playing recover burn vinyl spinning record hero modern player youtube tv eblp even better lyrics plus focus opacity karaoke accent color pure white animated background pulse music beat synced artwork lastwave cover motion animated artwork font hidden playlists stats for nerds artist pages signature service";
     settings_collapsible(ui, "appearance", "Appearance", &summary, keywords, |ui| {
     settings_card(ui, |ui| {
         let current_preset = crate::preset::get(&app.theme_id);
@@ -2273,6 +2568,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, "Pulse with the music", Some("The background swells with the beat."), |ui| {
             toggle(ui, &mut app.reactive_bg, "Pulse with the music");
+        });
+        divider(ui);
+        setting_row(ui, "Beat-synced artwork", Some("Now Playing album art pulses and drifts gently with the bass & rhythm (LastWave-style). Off in Low-spec mode."), |ui| {
+            toggle(ui, &mut app.beat_cover, "Beat-synced artwork");
         });
         divider(ui);
         setting_row(ui, "Animated artwork", Some("Apple's moving album covers in Now Playing, the player and the tiles you hover. Costs memory while a song plays, and gives it back when the song ends."), |ui| {
