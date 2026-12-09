@@ -132,8 +132,9 @@ pub fn song_cache_label(mb: u32) -> String {
 pub fn song_cache_step_index(mb: u32) -> usize {
     SONG_CACHE_CHOICES_MB
         .iter()
+        .copied()
         .enumerate()
-        .min_by_key(|(_, &c)| c.abs_diff(mb))
+        .min_by_key(|&(_, c)| c.abs_diff(mb))
         .map_or(0, |(i, _)| i)
 }
 
