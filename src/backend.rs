@@ -62,7 +62,7 @@ impl AudioQuality {
         match self {
             Self::Low => "Low (Data Saver)",
             Self::Normal => "Normal (~128 kbps)",
-            Self::High => "High (Best YouTube)",
+            Self::High => "High (~160-256 kbps)",
             Self::Lossless => "Lossless / Hi-Res",
         }
     }

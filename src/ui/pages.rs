@@ -2039,7 +2039,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         setting_row(
             ui,
             "Audio quality",
-            Some("Streaming quality tier. Low saves data (~48-70 kbps), High uses YouTube's best stream (Opus ~160k or 256k AAC on Premium), and Lossless prioritizes configured Hi-Res addons."),
+            Some("Streaming quality tier. Low saves data (~48-70 kbps), Normal uses ~128 kbps, High uses the highest standard stream (~160 kbps Opus or 256 kbps AAC), and Lossless prioritizes configured Hi-Res addons."),
             |ui| {
                 let btn = dropdown_button(ui, cur_q.label(), 210.0, "Audio quality");
                 egui::Popup::menu(&btn).show(|ui| {
@@ -2068,7 +2068,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         setting_row(
             ui,
             "Preferred codec",
-            Some("Auto picks Opus for best efficiency on YouTube; switch to AAC if you prefer M4A/AAC playback."),
+            Some("Auto picks Opus for best efficiency; switch to AAC if you prefer M4A/AAC playback."),
             |ui| {
                 let btn = dropdown_button(ui, cur_codec.label(), 210.0, "Preferred codec");
                 egui::Popup::menu(&btn).show(|ui| {
