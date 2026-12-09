@@ -2332,7 +2332,7 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         Some(bytes) => format!("Song cache {song_cache} · Cache {}", super::backup::format_bytes(bytes)),
         None => format!("Song cache {song_cache} · Offline folder"),
     };
-    let keywords = "downloads download folder offline cache audio song cache lru disk clear cache storage artwork lyrics metadata";
+    let keywords = "downloads download folder offline cache audio song cache limit lru disk clear cache storage artwork lyrics metadata 128 mb 10 gb";
     settings_collapsible(ui, "downloads", "Downloads", &summary, keywords, |ui| {
         if settings_group_shown(ui) {
             ui.label(
@@ -2354,36 +2354,7 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                 }
             });
             divider(ui);
-            let cur_cache = app.song_cache_mb;
-            let mut pick_cache: Option<u32> = None;
-            setting_row(
-                ui,
-                "Audio song cache",
-                Some("Automatically keep recently streamed songs in an LRU disk cache so replays start instantly with zero buffering. Oldest songs are evicted automatically when full."),
-                |ui| {
-                    let lbl = crate::backend::song_cache_label(cur_cache);
-                    let btn = dropdown_button(ui, &lbl, 160.0, "Audio song cache");
-                    egui::Popup::menu(&btn).show(|ui| {
-                        ui.set_width(160.0);
-                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                        ui.add_space(4.0);
-                        for &mb in crate::backend::SONG_CACHE_CHOICES_MB {
-                            let opt = crate::backend::song_cache_label(mb);
-                            if option_row(ui, &opt, mb == cur_cache).clicked() {
-                                pick_cache = Some(mb);
-                                ui.close();
-                            }
-                        }
-                        ui.add_space(4.0);
-                    });
-                },
-            );
-            if let Some(mb) = pick_cache {
-                app.song_cache_mb = mb;
-                app.backend.set_song_cache_mb(mb);
-                app.cache_checked = false;
-                app.toast(format!("Audio song cache: {}", crate::backend::song_cache_label(mb)));
-            }
+            song_cache_limit_row(app, ui);
             divider(ui);
             let cached = *app.cache_bytes.lock().unwrap();
             let cache_desc = match cached {
@@ -2403,6 +2374,127 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
             }
         });
     });
+}
+
+/// Full-width stepped slider for Settings › Downloads › Song cache limit (Off, 128 MB - 10 GB).
+fn song_cache_limit_row(app: &mut App, ui: &mut Ui) {
+    let search_desc = "Holds up to 128 MB 10 GB of audio song cache limit lru disk storage";
+    if !settings_row_shown(ui, "Song cache limit", search_desc) {
+        return;
+    }
+    let choices = crate::backend::SONG_CACHE_CHOICES_MB;
+    let max_idx = choices.len().saturating_sub(1).max(1);
+    let accent = app.accent_color();
+    let w = ui.available_width();
+
+    ui.add_space(14.0);
+
+    // Header: icon badge + "Song cache limit" + dynamic subtitle.
+    let (hdr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+    let icon_rect = Rect::from_min_size(pos2(hdr.left(), hdr.center().y - 18.0), vec2(36.0, 36.0));
+    ui.painter().rect_filled(icon_rect, 10.0, theme::glass(0.08));
+    ui.painter().rect_stroke(icon_rect, 10.0, egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
+    // Crisp minimalist storage drive outline icon in the accent color.
+    let c = icon_rect.center();
+    let drive_stroke = egui::Stroke::new(1.5, accent);
+    let bay = Rect::from_min_max(pos2(c.x - 8.0, c.y + 0.5), pos2(c.x + 8.0, c.y + 7.0));
+    ui.painter().rect_stroke(bay, 2.0, drive_stroke, egui::StrokeKind::Middle);
+    let top_l = pos2(c.x - 5.2, c.y - 6.2);
+    let top_r = pos2(c.x + 5.2, c.y - 6.2);
+    ui.painter().line_segment([pos2(bay.left() + 0.5, bay.top()), top_l], drive_stroke);
+    ui.painter().line_segment([top_l, top_r], drive_stroke);
+    ui.painter().line_segment([top_r, pos2(bay.right() - 0.5, bay.top())], drive_stroke);
+    ui.painter().circle_filled(pos2(c.x - 4.0, c.y + 3.8), 1.0, accent);
+    ui.painter().circle_filled(pos2(c.x - 0.8, c.y + 3.8), 1.0, accent);
+
+    let text_x = icon_rect.right() + 14.0;
+    let text_w = (hdr.right() - text_x).max(120.0);
+    let cur_label = crate::backend::song_cache_label(app.song_cache_mb);
+    let sub = if app.song_cache_mb == 0 {
+        "Off · Songs stream without disk caching".to_owned()
+    } else {
+        format!("Holds up to {cur_label} of audio")
+    };
+    let title_g = widgets::galley(ui, "Song cache limit", theme::semibold(14.5), theme::text(), text_w);
+    let sub_g = widgets::galley(ui, &sub, theme::regular(12.5), theme::text_dim(), text_w);
+    let text_h = title_g.size().y + sub_g.size().y + 3.0;
+    let text_top = hdr.center().y - text_h / 2.0;
+    let title_h = title_g.size().y;
+    ui.painter().galley(pos2(text_x, text_top), title_g, theme::text());
+    ui.painter().galley(pos2(text_x, text_top + title_h + 3.0), sub_g, theme::text_dim());
+
+    ui.add_space(10.0);
+
+    // Full-width stepped slider with rounded pill track and vertical bar thumb.
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click_and_drag());
+    let track_left = rect.left() + 3.0;
+    let track_right = (rect.right() - 3.0).max(track_left + 1.0);
+    let mut idx = crate::backend::song_cache_step_index(app.song_cache_mb);
+    if let Some(p) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked())
+    {
+        let t = ((p.x - track_left) / (track_right - track_left)).clamp(0.0, 1.0);
+        idx = (t * max_idx as f32).round() as usize;
+        let picked = choices[idx];
+        if picked != app.song_cache_mb {
+            app.song_cache_mb = picked;
+            resp.mark_changed();
+        }
+    }
+    let committed = resp.drag_stopped() || resp.clicked();
+    let cur_mb = choices[idx];
+    resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), cur_mb as f64, "Song cache limit"));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
+    let t = idx as f32 / max_idx as f32;
+    let thumb_x = egui::lerp(track_left..=track_right, t);
+    let bar_h = 14.0;
+    let bar_top = rect.center().y - bar_h / 2.0;
+    let bar_bot = bar_top + bar_h;
+    let gap = 6.0;
+    let fg = theme::text();
+
+    // Active filled pill (left of thumb).
+    let active_right = thumb_x - gap;
+    if active_right > track_left + 4.0 {
+        let active_rect = Rect::from_min_max(pos2(track_left, bar_top), pos2(active_right, bar_bot));
+        ui.painter().rect_filled(active_rect, egui::CornerRadius { nw: 7, sw: 7, ne: 3, se: 3 }, fg);
+    }
+
+    // Inactive track pill (right of thumb) + subtle discrete stop dots.
+    let inactive_left = thumb_x + gap;
+    if track_right > inactive_left + 4.0 {
+        let inactive_rect = Rect::from_min_max(pos2(inactive_left, bar_top), pos2(track_right, bar_bot));
+        ui.painter().rect_filled(inactive_rect, egui::CornerRadius { nw: 3, sw: 3, ne: 7, se: 7 }, theme::glass(0.14 + 0.04 * h));
+        for i in (idx + 1)..choices.len() {
+            let sx = egui::lerp(track_left..=track_right, i as f32 / max_idx as f32);
+            if sx > inactive_left + 5.0 && sx < track_right - 5.0 {
+                ui.painter().circle_filled(pos2(sx, rect.center().y), 1.5, theme::glass(0.32));
+            }
+        }
+    }
+
+    // Vertical pill thumb bar.
+    let thumb_w = 4.0 + 0.6 * h;
+    let thumb_h = 26.0 + 2.0 * h;
+    let thumb_rect = Rect::from_center_size(pos2(thumb_x, rect.center().y), vec2(thumb_w, thumb_h));
+    ui.painter().rect_filled(thumb_rect, thumb_w / 2.0, fg);
+
+    ui.add_space(4.0);
+
+    // Value caption directly below the left edge of the slider.
+    let (cap, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    let val_label = crate::backend::song_cache_label(app.song_cache_mb);
+    ui.painter().text(pos2(cap.left() + 2.0, cap.center().y), Align2::LEFT_CENTER, &val_label, theme::regular(12.5), theme::text_dim());
+
+    ui.add_space(10.0);
+
+    if committed {
+        app.backend.set_song_cache_mb(app.song_cache_mb);
+        app.cache_checked = false;
+        app.toast(format!("Song cache limit: {val_label}"));
+    }
 }
 
 /// Settings › Lyrics: the better-lyrics extension's options.

@@ -118,15 +118,23 @@ impl CodecPref {
 }
 
 /// Disk budget choices (MB) for the automatic LRU audio song cache. `0` = Off.
-pub const SONG_CACHE_CHOICES_MB: &[u32] = &[0, 250, 500, 1024, 2048];
+pub const SONG_CACHE_CHOICES_MB: &[u32] = &[0, 128, 256, 512, 1024, 2048, 4096, 8192, 10240];
 
 pub fn song_cache_label(mb: u32) -> String {
     match mb {
         0 => "Off".to_owned(),
-        1024 => "1 GB".to_owned(),
-        2048 => "2 GB".to_owned(),
+        n if n >= 1024 && n.is_multiple_of(1024) => format!("{} GB", n / 1024),
         n => format!("{n} MB"),
     }
+}
+
+/// Nearest discrete stop index in [`SONG_CACHE_CHOICES_MB`] for a saved MB value.
+pub fn song_cache_step_index(mb: u32) -> usize {
+    SONG_CACHE_CHOICES_MB
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, &c)| c.abs_diff(mb))
+        .map_or(0, |(i, _)| i)
 }
 
 pub fn yt_itags(quality: AudioQuality, codec: CodecPref, force_aac: bool) -> &'static [u64] {
@@ -2344,6 +2352,19 @@ mod explore_tests {
         assert_eq!(loaded.duration_ms, 182_000);
         assert_eq!(loaded.format, stream::Format::Opus);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn song_cache_labels_and_steps() {
+        assert_eq!(song_cache_label(0), "Off");
+        assert_eq!(song_cache_label(128), "128 MB");
+        assert_eq!(song_cache_label(512), "512 MB");
+        assert_eq!(song_cache_label(1024), "1 GB");
+        assert_eq!(song_cache_label(10240), "10 GB");
+        assert_eq!(song_cache_step_index(0), 0);
+        assert_eq!(song_cache_step_index(128), 1);
+        assert_eq!(song_cache_step_index(250), 2);
+        assert_eq!(song_cache_step_index(10240), SONG_CACHE_CHOICES_MB.len() - 1);
     }
 }
 
