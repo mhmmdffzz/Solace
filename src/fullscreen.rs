@@ -66,19 +66,43 @@ pub fn set_topmost(on: bool) -> bool {
     false
 }
 
+/// Set whole-window alpha (`0..=255`) for the translucent mini player; `None` or `Some(255)`
+/// restores full opacity and removes `WS_EX_LAYERED` so the full window pays zero overhead.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn set_opacity(alpha: Option<u8>) {
+    #[cfg(windows)]
+    imp::opacity(alpha);
+}
+
+/// Enable Windows 11 DWM Acrylic frosted glass behind the mini player while keeping content
+/// crisp. Returns `true` when native DWM Acrylic succeeded (Windows 11 22H2+); returns
+/// `false` on Windows 10 or non-Windows so callers can fall back to translucent glass.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn set_frosted(on: bool, dark: bool) -> bool {
+    #[cfg(windows)]
+    return imp::frosted(on, dark);
+    #[cfg(not(windows))]
+    false
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::{Mutex, OnceLock};
 
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DEFAULT, DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    };
     use windows::Win32::Graphics::Gdi::{
         CreateRoundRectRgn, CreateSolidBrush, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow, RDW_ALLCHILDREN, RDW_ERASE,
         RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetWindowRgn,
     };
+    use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GCLP_HBRBACKGROUND, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, GetClientRect, GetWindowLongW, GetWindowPlacement, IsZoomed, SW_RESTORE, ShowWindow, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowLongW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WM_SETREDRAW, WS_CAPTION, WS_EX_CLIENTEDGE,
-        WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_THICKFRAME,
+        GCLP_HBRBACKGROUND, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, GetClientRect, GetWindowLongW, GetWindowPlacement, IsZoomed, LWA_ALPHA, SW_RESTORE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPlacement, SetWindowPos,
+        ShowWindow, WINDOWPLACEMENT, WM_SETREDRAW, WS_CAPTION, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_THICKFRAME,
     };
 
     static WINDOW: OnceLock<usize> = OnceLock::new();
@@ -134,8 +158,95 @@ mod imp {
 
     /// The last region applied: inner size and radius, in pixels.
     static ROUNDED: Mutex<Option<(i32, i32, i32)>> = Mutex::new(None);
+    /// Last applied window alpha (`None` = opaque without `WS_EX_LAYERED`).
+    static OPACITY: Mutex<Option<u8>> = Mutex::new(None);
+    /// Last applied frosted glass state `(on, dark, supported)`.
+    static FROSTED: Mutex<(bool, bool, bool)> = Mutex::new((false, true, false));
+
+    pub fn opacity(alpha: Option<u8>) {
+        let target = alpha.filter(|&a| a < 255);
+        let mut last = OPACITY.lock().unwrap();
+        if *last == target {
+            return;
+        }
+        let Some(&h) = WINDOW.get() else { return };
+        let hwnd = HWND(h as *mut _);
+        // SAFETY: the app's own window on its UI thread.
+        unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let layered = WS_EX_LAYERED.0 as i32;
+            match target {
+                Some(a) => {
+                    if ex & layered == 0 {
+                        SetWindowLongW(hwnd, GWL_EXSTYLE, ex | layered);
+                    }
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), a, LWA_ALPHA);
+                }
+                None => {
+                    if ex & layered != 0 {
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                        SetWindowLongW(hwnd, GWL_EXSTYLE, ex & !layered);
+                    }
+                }
+            }
+        }
+        *last = target;
+    }
+
+    pub fn frosted(on: bool, dark: bool) -> bool {
+        let mut last = FROSTED.lock().unwrap();
+        if last.0 == on && (!on || last.1 == dark) {
+            return on && last.2;
+        }
+        let Some(&h) = WINDOW.get() else { return false };
+        let hwnd = HWND(h as *mut _);
+        // DWM_SYSTEMBACKDROP_TYPE values: 1 = DWMSBT_NONE, 3 = DWMSBT_TRANSIENTWINDOW (Acrylic).
+        const DWMSBT_NONE: i32 = 1;
+        const DWMSBT_ACRYLIC: i32 = 3;
+        // SAFETY: app's own window handle; all pointers reference stack-local POD values.
+        unsafe {
+            if on {
+                let dark_val: i32 = if dark { 1 } else { 0 };
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark_val as *const i32).cast(), size_of::<i32>() as u32);
+                let backdrop = DWMSBT_ACRYLIC;
+                let ok = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&backdrop as *const i32).cast(), size_of::<i32>() as u32).is_ok();
+                if ok {
+                    let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+                    let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+                    let corner = DWMWCP_ROUND;
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const _).cast(), size_of_val(&corner) as u32);
+                    // Clear any GDI window region so DWM's hardware rounded acrylic & drop shadow show cleanly.
+                    let _ = SetWindowRgn(hwnd, None, true);
+                    *ROUNDED.lock().unwrap() = None;
+                    *last = (true, dark, true);
+                    return true;
+                }
+                *last = (true, dark, false);
+                false
+            } else {
+                if last.2 {
+                    let backdrop = DWMSBT_NONE;
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&backdrop as *const i32).cast(), size_of::<i32>() as u32);
+                    let corner = DWMWCP_DEFAULT;
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const _).cast(), size_of_val(&corner) as u32);
+                    // Restore `titlebar::frame::init`'s 1px bottom margin for the full window drop shadow.
+                    let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
+                    let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+                }
+                *last = (false, dark, last.2);
+                false
+            }
+        }
+    }
 
     pub fn rounded(radius: Option<f32>) {
+        // When Windows 11 DWM Acrylic is active, DWM handles hardware rounded corners natively.
+        if {
+            let f = FROSTED.lock().unwrap();
+            f.0 && f.2
+        } {
+            return;
+        }
         let Some(&h) = WINDOW.get() else { return };
         let hwnd = HWND(h as *mut _);
         let mut rc = RECT::default();

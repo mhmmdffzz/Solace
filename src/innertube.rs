@@ -67,8 +67,10 @@ pub async fn album_queue(http: &reqwest::Client, playlist_id: &str) -> anyhow::R
         .await?)
 }
 
-/// `opus`: Opus (itag 251, about 130-160 kbps) when the song has it, else AAC.
-pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str, opus: bool) -> anyhow::Result<Stream> {
+/// Resolve a visionOS audio stream choosing the first available format in `itags`.
+/// Typical itags: `251` (Opus ~160k), `250` (Opus ~70k), `249` (Opus ~50k),
+/// `140` (AAC-LC 128k), `139` (HE-AAC 48k).
+pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str, itags: &[u64]) -> anyhow::Result<Stream> {
     let body = json!({
         "context": {"client": {
             "clientName": "VISIONOS",
@@ -109,10 +111,9 @@ pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: 
             status["reason"].as_str().unwrap_or("no reason given")
         );
     }
-    // Opus in WebM (251) when asked for; AAC-LC in MP4 (140), HE-AAC (139) as fallbacks.
     let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let itags: &[u64] = if opus { &[251, 140, 139] } else { &[140, 139] };
-    itags
+    let fallback: &[u64] = if itags.is_empty() { &[251, 140, 139] } else { itags };
+    fallback
         .iter()
         .find_map(|itag| {
             let f = formats.iter().find(|f| f["itag"] == *itag)?;
@@ -122,7 +123,7 @@ pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: 
                 size: f["contentLength"].as_str()?.parse().ok()?,
                 duration_ms: f["approxDurationMs"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0),
                 loudness_db: loudness(&resp, f),
-                opus: *itag == 251,
+                opus: matches!(*itag, 249 | 250 | 251),
             })
         })
         .ok_or_else(|| anyhow::anyhow!("no audio stream in visionOS player response"))

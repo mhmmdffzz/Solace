@@ -766,7 +766,8 @@ pub(super) fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, cen
         });
         return;
     };
-    if let Some(lyrics) = app.lyric_prefs.choose(&id, &set).and_then(|p| set.get(p)) {
+    let dur_ms = app.current().and_then(|t| t.duration).map(|d| d * 1000);
+    if let Some(lyrics) = app.lyric_prefs.choose_for(&id, &set, dur_ms).and_then(|p| set.get(p)) {
         let panel = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 4.0));
         if lyrics.sync == Sync::None {
             plain_lyrics(app, ui, panel, lyrics);
@@ -1048,10 +1049,12 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
 }
 
 fn lyric_options(app: &mut App, ui: &mut Ui) {
-    let (id, available, shown, copy_text) = {
+    let dur_ms = app.current().and_then(|t| t.duration).map(|d| d * 1000);
+    let (id, available, shown, recommended, copy_text) = {
         let Some((id, set)) = app.lyrics.as_ref() else { return };
         let available = app.lyric_prefs.available(set);
-        let Some(shown) = app.lyric_prefs.choose(id, set) else { return };
+        let Some(shown) = app.lyric_prefs.choose_for(id, set, dur_ms) else { return };
+        let recommended = app.lyric_prefs.recommended(set, dur_ms);
         let copy_text = set
             .get(shown)
             .map(|l| {
@@ -1063,7 +1066,7 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
                     .join("\n")
             })
             .unwrap_or_default();
-        (id.clone(), available, shown, copy_text)
+        (id.clone(), available, shown, recommended, copy_text)
     };
     let n = available.len();
     let mut pick = None;
@@ -1095,7 +1098,8 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
         }
         egui::ScrollArea::vertical().id_salt("np-lyrics-sources").max_height(220.0).show(ui, |ui| {
             for p in &available {
-                if source_row(ui, p.name(), p.sync(), *p == shown) {
+                let is_rec = n > 1 && recommended == Some(*p);
+                if source_row(ui, p.name(), p.sync(), *p == shown, is_rec) {
                     pick = Some(*p);
                     ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
                 }
@@ -1175,10 +1179,14 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
         ui.ctx().copy_text(copy_text);
         app.toast("Lyrics copied");
     }
+    if widgets::menu_action(ui, Some(icon::HISTORY), "Refresh lyrics") {
+        app.actions.push(Action::RefreshLyrics);
+        ui.close();
+    }
     if let Some(p) = pick.filter(|p| *p != shown)
         && let Some((_, set)) = app.lyrics.as_ref()
     {
-        app.lyric_prefs.pick(&id, set, p);
+        app.lyric_prefs.pick_for(&id, set, dur_ms, p);
         log::info!("lyrics: showing {} ({}/{}) by choice", p.key(), available.iter().position(|x| *x == p).map_or(0, |i| i + 1), n);
         app.lyric_view.reset();
     }
@@ -1717,8 +1725,8 @@ fn size_text(bytes: u64) -> String {
     if bytes >= 1024 * 1024 { format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)) } else { format!("{:.0} KB", bytes as f64 / 1024.0) }
 }
 
-/// A lyrics source: its sync type's dot, name and sync type, with a check on the one shown.
-fn source_row(ui: &mut Ui, name: &str, sync: SyncKind, current: bool) -> bool {
+/// A lyrics source: its sync type's dot, name, optional `Recommended` pill, and sync type, with a check on the one shown.
+fn source_row(ui: &mut Ui, name: &str, sync: SyncKind, current: bool, recommended: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
     let resp = named(resp, &format!("Lyrics source {name}")).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
@@ -1727,8 +1735,22 @@ fn source_row(ui: &mut Ui, name: &str, sync: SyncKind, current: bool) -> bool {
     }
     ui.painter().circle_filled(pos2(rect.left() + 19.0, rect.center().y), 3.5, sync_color(sync));
     let x = rect.left() + 40.0;
-    text_at(ui, pos2(x, rect.top() + 6.0), name, theme::semibold(13.5), theme::text(), rect.right() - x - 34.0);
-    text_at(ui, pos2(x, rect.top() + 24.0), sync_label(sync), theme::regular(12.0), theme::text_dim(), rect.right() - x - 34.0);
+    let right_limit = rect.right() - 34.0;
+    let name_g = widgets::galley(ui, name, theme::semibold(13.5), theme::text(), (right_limit - x).max(40.0));
+    let name_w = name_g.size().x;
+    ui.painter().galley(pos2(x, rect.top() + 6.0), name_g, theme::text());
+    if recommended {
+        let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::SOLACE_ACCENT);
+        let badge_g = widgets::galley(ui, "Recommended", theme::semibold(10.0), accent, 90.0);
+        let bx = x + name_w + 6.0;
+        let bw = badge_g.size().x + 10.0;
+        if bx + bw <= right_limit {
+            let br = Rect::from_min_size(pos2(bx, rect.top() + 7.0), vec2(bw, 15.0));
+            ui.painter().rect_filled(br, 4.0, theme::with_alpha(accent, 0.18));
+            ui.painter().galley(pos2(br.left() + 5.0, br.center().y - badge_g.size().y / 2.0), badge_g, accent);
+        }
+    }
+    text_at(ui, pos2(x, rect.top() + 24.0), sync_label(sync), theme::regular(12.0), theme::text_dim(), right_limit - x);
     if current {
         widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), icon::CHECK, 16.0, theme::text());
     }

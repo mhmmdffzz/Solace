@@ -28,9 +28,14 @@ use crate::theme::{self, icon};
 /// The strip when first opened. It's as tall as its contents; the width goes from
 /// `MIN_W` to `MAX_W` by its sides.
 pub const SIZE: Vec2 = vec2(400.0, 112.0);
-/// The line being sung, when lyrics are on: a band above the strip the strip's own size,
-/// so the window doubles in height and the line gets the strip's whole width.
+/// The line being sung, when lyrics are on: default band height above/below the strip.
 pub const LYR_H: f32 = SIZE.y;
+pub const LYR_MIN_H: f32 = 68.0;
+pub const LYR_MAX_H: f32 = 220.0;
+pub const LYR_SCALE_MIN: f32 = 0.70;
+pub const LYR_SCALE_MAX: f32 = 1.50;
+pub const OPACITY_MIN: f32 = 0.30;
+pub const OPACITY_MAX: f32 = 1.00;
 const MIN_W: f32 = 330.0;
 const MAX_W: f32 = 720.0;
 /// Kept above other windows until unpinned.
@@ -38,9 +43,110 @@ const PINNED_BY_DEFAULT: bool = true;
 /// From the work area's corner, the first time.
 const MARGIN: f32 = 16.0;
 
-/// The window's height: the strip, with the lyric band over it when lyrics are on.
-fn height(lyrics: bool) -> f32 {
-    if lyrics { SIZE.y + LYR_H } else { SIZE.y }
+/// Transparency mode for the mini player (full window always stays 100% opaque).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniGlass {
+    #[default]
+    Off,
+    /// Whole-window alpha (`WS_EX_LAYERED` on Windows) with optional hover-to-solid.
+    Opacity,
+    /// Windows 11 DWM Acrylic blur behind translucent glass; falls back to Opacity on Win10 / Low-spec.
+    Frosted,
+}
+
+impl MiniGlass {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Opacity, Self::Frosted];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (Solid)",
+            Self::Opacity => "Window Opacity",
+            Self::Frosted => "Frosted Glass",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Opacity => "opacity",
+            Self::Frosted => "frosted",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "opacity" => Self::Opacity,
+            "frosted" => Self::Frosted,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// Where the mini player lyric band attaches relative to the controls strip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniLyricPos {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl MiniLyricPos {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Above strip",
+            Self::Bottom => "Below strip",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "bottom" => Self::Bottom,
+            _ => Self::Top,
+        }
+    }
+}
+
+/// Horizontal alignment of lyrics inside the mini player band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniLyricAlign {
+    #[default]
+    Center,
+    Left,
+}
+
+impl MiniLyricAlign {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Center => "Center",
+            Self::Left => "Left",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Center => "center",
+            Self::Left => "left",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "left" => Self::Left,
+            _ => Self::Center,
+        }
+    }
+}
+
+/// The window's height: the strip, with the lyric band over/under it when lyrics are on.
+fn height_with(lyrics: bool, band_h: f32) -> f32 {
+    if lyrics { SIZE.y + band_h.clamp(LYR_MIN_H, LYR_MAX_H) } else { SIZE.y }
 }
 
 /// A strip button's glyph: from the icon font, or one of Apple's own drawn ones.
@@ -142,9 +248,13 @@ struct Screens {
 const SYSTEM: Screens = Screens { on_a_monitor: crate::fullscreen::on_a_monitor, work_area: crate::fullscreen::work_area };
 
 /// A remembered strip size, within the limits (they may have changed since). The strip
-/// has one height; with lyrics it has the lyric band's too.
+/// has one height; with lyrics it carries the adjustable lyric band height.
 fn clamp_size(p: Place, lyrics: bool) -> Place {
-    Place { w: p.w.clamp(MIN_W, MAX_W), h: height(lyrics), ..p }
+    clamp_size_with(p, lyrics, LYR_H)
+}
+
+fn clamp_size_with(p: Place, lyrics: bool, band_h: f32) -> Place {
+    Place { w: p.w.clamp(MIN_W, MAX_W), h: height_with(lyrics, band_h), ..p }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,6 +297,9 @@ struct Band {
     /// Where in the lyric the shown line is.
     index: usize,
     cur: Option<Shot>,
+    /// Dimmed neighbor lines for 2-line and 3-line mini lyric layouts.
+    prev_line: Option<String>,
+    next_line: Option<String>,
     /// The line before `cur`, when it started to leave, and how far the singing had got it.
     out: Option<(Shot, f64, f32)>,
     /// When `cur` came in.
@@ -208,6 +321,8 @@ struct Cue {
     id: String,
     index: usize,
     shot: Shot,
+    prev_line: Option<String>,
+    next_line: Option<String>,
     t: f64,
 }
 
@@ -245,14 +360,35 @@ pub struct Mini {
     pub lyrics_want: bool,
     /// The band's line, the one it came from, and where in the line the singer is.
     band: Band,
+    /// Transparency mode: Off, Window Opacity, or Frosted Glass (Windows 11 Acrylic).
+    pub glass: MiniGlass,
+    /// Opacity for mini player (`0.30..=1.00`).
+    pub opacity: f32,
+    /// Gently fade to 100% solid while the pointer hovers the mini player.
+    pub solid_on_hover: bool,
+    /// Whether native DWM frosted glass is active this frame.
+    frosted_on: bool,
+    /// Whether the mini player context menu is currently open.
+    ctx_menu_open: bool,
+    /// Adjustable mini player lyric text scale (`0.70..=1.50`).
+    pub lyric_scale: f32,
+    /// Adjustable mini player lyric band height in points (`68.0..=220.0`).
+    pub lyric_height: f32,
+    /// Number of visible lines in mini player lyrics (`1`, `2`, or `3`).
+    pub lyric_lines: u8,
+    /// Whether the lyric band sits above or below the controls strip.
+    pub lyric_pos: MiniLyricPos,
+    /// Text alignment inside the mini player lyric band.
+    pub lyric_align: MiniLyricAlign,
 }
 
 impl Mini {
     pub fn load(get: impl Fn(&str) -> Option<String>) -> Self {
+        let lyric_height = get("mini_lyric_height").and_then(|v| v.parse::<f32>().ok()).unwrap_or(LYR_H).clamp(LYR_MIN_H, LYR_MAX_H);
         Mini {
             on: false,
             pinned: get("mini_pinned").map_or(PINNED_BY_DEFAULT, |v| v == "1"),
-            place: get("mini_window").and_then(|v| serde_json::from_str(&v).ok()).map(|p| clamp_size(p, false)),
+            place: get("mini_window").and_then(|v| serde_json::from_str(&v).ok()).map(|p| clamp_size_with(p, false, lyric_height)),
             full: None,
             was_maximized: false,
             switch: None,
@@ -266,13 +402,99 @@ impl Mini {
             lyrics: false,
             lyrics_want: false,
             band: Band::default(),
+            glass: get("mini_glass").as_deref().map(MiniGlass::from_key).unwrap_or_default(),
+            opacity: get("mini_opacity").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.78).clamp(OPACITY_MIN, OPACITY_MAX),
+            solid_on_hover: get("mini_solid_hover").map_or(true, |v| v == "1"),
+            frosted_on: false,
+            ctx_menu_open: false,
+            lyric_scale: get("mini_lyric_scale").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(LYR_SCALE_MIN, LYR_SCALE_MAX),
+            lyric_height,
+            lyric_lines: get("mini_lyric_lines").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 3),
+            lyric_pos: get("mini_lyric_pos").as_deref().map(MiniLyricPos::from_key).unwrap_or_default(),
+            lyric_align: get("mini_lyric_align").as_deref().map(MiniLyricAlign::from_key).unwrap_or_default(),
         }
     }
 
     pub fn save(&self, storage: &mut dyn eframe::Storage) {
         storage.set_string("mini_pinned", if self.pinned { "1" } else { "0" }.into());
+        storage.set_string("mini_glass", self.glass.key().into());
+        storage.set_string("mini_opacity", format!("{:.2}", self.opacity.clamp(OPACITY_MIN, OPACITY_MAX)));
+        storage.set_string("mini_solid_hover", if self.solid_on_hover { "1" } else { "0" }.into());
+        storage.set_string("mini_lyric_scale", format!("{:.2}", self.lyric_scale.clamp(LYR_SCALE_MIN, LYR_SCALE_MAX)));
+        storage.set_string("mini_lyric_height", format!("{:.1}", self.lyric_height.clamp(LYR_MIN_H, LYR_MAX_H)));
+        storage.set_string("mini_lyric_lines", self.lyric_lines.clamp(1, 3).to_string());
+        storage.set_string("mini_lyric_pos", self.lyric_pos.key().into());
+        storage.set_string("mini_lyric_align", self.lyric_align.key().into());
         if let Some(p) = &self.place {
             storage.set_string("mini_window", serde_json::to_string(p).unwrap_or_default());
+        }
+    }
+
+    /// Whether native DWM frosted glass is active this frame (transparent swapchain clear).
+    pub fn frosted_active(&self) -> bool {
+        self.frosted_on
+    }
+
+    /// Apply mini player window transparency / frosted glass; restores 100% opaque on full window.
+    pub fn apply_glass(&mut self, ctx: &egui::Context, mini_layout: bool, low_spec: bool) {
+        let dark = !theme::light();
+        if !mini_layout || self.glass == MiniGlass::Off {
+            crate::fullscreen::set_frosted(false, dark);
+            crate::fullscreen::set_opacity(None);
+            self.frosted_on = false;
+            return;
+        }
+        let over = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| ctx.content_rect().contains(p)) || self.ctx_menu_open;
+        let hover_t = theme::anim_bool(ctx, "mini-glass-hover", over, 0.16);
+        let base = self.opacity.clamp(OPACITY_MIN, OPACITY_MAX);
+        let eff = if self.solid_on_hover { base + (1.0 - base) * hover_t } else { base };
+        match self.glass {
+            MiniGlass::Off => {
+                crate::fullscreen::set_frosted(false, dark);
+                crate::fullscreen::set_opacity(None);
+                self.frosted_on = false;
+            }
+            MiniGlass::Opacity => {
+                crate::fullscreen::set_frosted(false, dark);
+                self.frosted_on = false;
+                crate::fullscreen::set_opacity(Some((eff * 255.0).round() as u8));
+            }
+            MiniGlass::Frosted => {
+                if !low_spec && crate::fullscreen::set_frosted(true, dark) {
+                    crate::fullscreen::set_opacity(None);
+                    self.frosted_on = true;
+                } else {
+                    // Graceful fallback on Windows 10, Linux/macOS, or Low-spec mode.
+                    crate::fullscreen::set_frosted(false, dark);
+                    self.frosted_on = false;
+                    crate::fullscreen::set_opacity(Some((eff * 255.0).round() as u8));
+                }
+            }
+        }
+    }
+
+    /// Update the lyric band height (clamped) and resize the mini window if lyrics are open.
+    pub fn set_lyric_height(&mut self, ctx: &egui::Context, new_h: f32) {
+        let clamped = new_h.clamp(LYR_MIN_H, LYR_MAX_H);
+        let delta = clamped - self.lyric_height;
+        self.lyric_height = clamped;
+        if self.showing() && self.lyrics && delta.abs() >= 0.5 {
+            let frame = frame_size(ctx);
+            if let Some(here) = Place::current(ctx).or(self.place) {
+                let shift_y = if self.lyric_pos == MiniLyricPos::Top { -delta * here.scale * here.zoom } else { 0.0 };
+                let mut target = clamp_size_with(Place { y: here.y + shift_y, ..here }, true, clamped);
+                if let Some(area) = (self.screens.work_area)() {
+                    let outer = (target.size() + frame) * target.scale * target.zoom;
+                    let keep = |p: f32, size: f32, a: f32, b: f32| p.clamp(a.max(b - size), b.max(a));
+                    target.x = keep(target.x, outer.x, area.min.x, area.max.x);
+                    target.y = keep(target.y, outer.y, area.min.y, area.max.y);
+                }
+                self.place = Some(target);
+                self.limits(ctx, true);
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(target.x, target.y) / ctx.pixels_per_point()));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(target.size_at(ctx.zoom_factor())));
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -411,7 +633,13 @@ impl Mini {
             && !maximized
             && let Some(p) = Place::current(ctx).filter(|p| p.w >= MIN_W - 1.0)
         {
-            self.place = Some(clamp_size(p, self.lyrics));
+            if self.lyrics {
+                let band_h = (p.h - SIZE.y).clamp(LYR_MIN_H, LYR_MAX_H);
+                if (band_h - self.lyric_height).abs() >= 1.0 {
+                    self.lyric_height = band_h;
+                }
+            }
+            self.place = Some(clamp_size_with(p, self.lyrics, self.lyric_height));
         }
         let Some(sw) = &mut self.switch else { return };
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -478,23 +706,23 @@ impl Mini {
                 // Test runs stay off-screen, where they are; YTM_MINI_W tries other widths.
                 (_, Some(here)) if std::env::var_os("YTM_BACKGROUND").is_some() => {
                     let w = std::env::var("YTM_MINI_W").ok().and_then(|w| w.parse().ok()).unwrap_or(SIZE.x);
-                    clamp_size(Place { w, ..here }, self.lyrics)
+                    clamp_size_with(Place { w, ..here }, self.lyrics, self.lyric_height)
                 }
-                (Some(p), _) if self.visible(p, frame) => p,
+                (Some(p), _) if self.visible(p, frame) => clamp_size_with(p, self.lyrics, self.lyric_height),
                 (_, here) => {
                     let scale = here.map_or(1.0, |h| h.scale);
                     // Not Windows: the bottom right of the full window, where the player bar was.
                     let area = (self.screens.work_area)()
                         .or_else(|| here.map(|h| h.rect_px(frame)))
                         .unwrap_or(Rect::from_min_size(Pos2::ZERO, SIZE * scale));
-                    corner_place(area, frame, scale, ctx.zoom_factor())
+                    clamp_size_with(corner_place(area, frame, scale, ctx.zoom_factor()), self.lyrics, self.lyric_height)
                 }
             };
             self.apply_level(ctx);
             self.go(ctx, target, false, true)
         } else {
             if let Some(p) = now_place {
-                self.place = Some(clamp_size(p, self.lyrics));
+                self.place = Some(clamp_size_with(p, self.lyrics, self.lyric_height));
             }
             self.apply_level(ctx);
             // Kept until the window has settled: a save meanwhile still writes it.
@@ -544,13 +772,17 @@ impl Mini {
     }
 
     /// The window's size limits for a mode. Shrinking sets them first, so the full
-    /// window's minimum doesn't hold the strip up. With lyrics the strip carries its band,
-    /// so the height is fixed at both and only the width runs.
+    /// window's minimum doesn't hold the strip up. With lyrics the band height is resizable
+    /// between `LYR_MIN_H` and `LYR_MAX_H`.
     fn limits(&mut self, ctx: &egui::Context, mini: bool) {
         if mini {
-            let h = height(self.lyrics);
-            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(MIN_W, h)));
-            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(vec2(MAX_W, h)));
+            if self.lyrics {
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(MIN_W, SIZE.y + LYR_MIN_H)));
+                ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(vec2(MAX_W, SIZE.y + LYR_MAX_H)));
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(MIN_W, SIZE.y)));
+                ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(vec2(MAX_W, SIZE.y)));
+            }
         } else {
             ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(Vec2::INFINITY));
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::from(crate::MIN_SIZE)));
@@ -558,9 +790,8 @@ impl Mini {
         self.limits_scale = Some(ctx.pixels_per_point());
     }
 
-    /// Open or close the lyric band. The window grows upward by the band and shrinks back
-    /// the same way, so the strip itself never moves: the strip's and the full window's
-    /// places are both kept, so this isn't a switch between modes.
+    /// Open or close the lyric band. When positioned on top, the window grows upward and
+    /// shrinks back; when positioned on the bottom, it grows downward.
     pub fn set_lyrics(&mut self, ctx: &egui::Context, on: bool) {
         if self.lyrics == on || self.switch.is_some() {
             return;
@@ -571,9 +802,14 @@ impl Mini {
             let area = (self.screens.work_area)().unwrap_or(Rect::from_min_size(Pos2::ZERO, SIZE * ctx.pixels_per_point()));
             corner_place(area, frame, ctx.pixels_per_point(), ctx.zoom_factor())
         });
-        // Physical pixels: the band is a fixed height in points.
-        let band = LYR_H * here.scale * here.zoom;
-        let mut target = clamp_size(Place { y: here.y + if on { -band } else { band }, ..here }, on);
+        let band_pt = self.lyric_height.clamp(LYR_MIN_H, LYR_MAX_H);
+        let band = band_pt * here.scale * here.zoom;
+        let dy = if self.lyric_pos == MiniLyricPos::Top {
+            if on { -band } else { band }
+        } else {
+            0.0
+        };
+        let mut target = clamp_size_with(Place { y: here.y + dy, ..here }, on, band_pt);
         if let Some(area) = (self.screens.work_area)() {
             // Taller or shorter than before: keep its grip on the monitor.
             let outer = (target.size() + frame) * target.scale * target.zoom;
@@ -620,25 +856,52 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         Rect::from_min_max(r.min + vec2(2.0, 2.0), r.min + vec2(38.0, 38.0)),
         Rect::from_min_max(pos2(r.right() - 8.0 - 30.0 * count, r.top()), pos2(r.right(), r.top() + 40.0)),
     ];
-    // Its background moves the window; a double-click goes back to the full window.
-    if titlebar::drag_strip(ui, r, "mini", &corners).double_clicked() {
+    // Its background moves the window; a double-click goes back to the full window;
+    // right-click opens quick transparency & lyrics adjustments.
+    let drag = titlebar::drag_strip(ui, r, "mini", &corners);
+    if drag.double_clicked() {
         app.actions.push(Action::Mini(false));
     }
-    ui.painter().rect_filled(r, theme::thumb_radius() + 1.0, theme::panel(0.62));
+    app.mini.ctx_menu_open = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&drag));
+    egui::Popup::context_menu(&drag).show(|ui| {
+        mini_context_menu(app, ui, &ctx);
+    });
+    let over_strip = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p));
+    let radius = theme::thumb_radius() + 1.0;
+    if app.mini.frosted_on {
+        let hover_t = theme::anim_bool(&ctx, "mini-glass-hover", over_strip, 0.16);
+        let tint = (app.mini.opacity * 0.56).clamp(0.18, 0.72) + if app.mini.solid_on_hover { 0.18 * hover_t } else { 0.0 };
+        ui.painter().rect_filled(r, radius, theme::panel(tint.min(0.86)));
+        ui.painter().rect_stroke(r.shrink(0.5), radius, egui::Stroke::new(1.0, theme::glass(0.22)), egui::StrokeKind::Inside);
+    } else {
+        ui.painter().rect_filled(r, radius, theme::panel(0.62));
+    }
 
     // An Automix handoff keeps the outgoing song here until the next one is louder.
     let hold = app.mix_hold().is_some();
     let track = if hold { app.shown().cloned() } else { app.current().cloned() };
     let pad = 12.0;
-    // With lyrics on, the window's top band belongs to the line being sung and everything
-    // under it is the strip as it draws on its own. A song with nothing timed has no band
-    // to show, so the ask waits for the next one that does.
+    // With lyrics on, the window shows a resizable lyric band above or below the strip.
+    // A song with nothing timed has no band to show, so the ask waits for the next one that does.
     let timed = !app.no_lyrics();
     app.mini.sync_lyrics(&ctx, timed);
     let side = app.mini.lyrics;
     let want = app.mini.lyrics_want;
-    let band = if side { Rect::from_min_max(r.min, pos2(r.right(), r.top() + LYR_H)) } else { r };
-    let col = if side { Rect::from_min_max(pos2(r.left(), band.bottom()), r.max) } else { r };
+    let band_h = (r.height() - SIZE.y).clamp(LYR_MIN_H, LYR_MAX_H);
+    let (band, col) = if side {
+        match app.mini.lyric_pos {
+            MiniLyricPos::Top => (
+                Rect::from_min_max(r.min, pos2(r.right(), r.top() + band_h)),
+                Rect::from_min_max(pos2(r.left(), r.top() + band_h), r.max),
+            ),
+            MiniLyricPos::Bottom => (
+                Rect::from_min_max(pos2(r.left(), r.top() + SIZE.y), r.max),
+                Rect::from_min_max(r.min, pos2(r.right(), r.top() + SIZE.y)),
+            ),
+        }
+    } else {
+        (r, r)
+    };
     let art = Rect::from_min_size(col.min + Vec2::splat(pad), Vec2::splat(col.height() - 2.0 * pad - 4.0));
     match &track {
         Some(t) => paint_cover(ui, art, &t.thumbs, theme::thumb_radius() + 1.0, 1.0),
@@ -885,14 +1148,138 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         super::shell::toggle_mute(app, &ctx);
     }
 
-    // The line being sung, over the strip: a hairline between them and the line centred
-    // in its own band.
+    // The line being sung, over or under the strip: a hairline between them and the band
+    // supporting Ctrl+Scroll font sizing and 1/2/3-line adjustable layout.
     if side {
-        ui.painter().line_segment([pos2(col.left() + pad, band.bottom()), pos2(col.right() - pad, band.bottom())], egui::Stroke::new(1.0, theme::glass(0.16)));
+        let div_y = match app.mini.lyric_pos {
+            MiniLyricPos::Top => band.bottom(),
+            MiniLyricPos::Bottom => col.bottom(),
+        };
+        ui.painter().line_segment([pos2(col.left() + pad, div_y), pos2(col.right() - pad, div_y)], egui::Stroke::new(1.0, theme::glass(0.16)));
+        if ctx.input(|i| i.modifiers.ctrl && i.pointer.hover_pos().is_some_and(|p| band.contains(p))) {
+            let dy = ctx.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.1 {
+                app.mini.lyric_scale = (app.mini.lyric_scale + dy * 0.0015).clamp(LYR_SCALE_MIN, LYR_SCALE_MAX);
+                ctx.request_repaint();
+            }
+        }
         lyric_band(app, ui, band, now);
     }
 
     seek_line(app, ui, col, track.as_ref());
+}
+
+/// Quick context menu on the mini player for transparency and lyrics adjustments.
+fn mini_context_menu(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
+    ui.set_min_width(220.0);
+    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+    ui.label(egui::RichText::new("Mini Player").font(theme::semibold(12.5)).color(theme::text_dim()));
+    ui.horizontal(|ui| {
+        for mode in MiniGlass::ALL {
+            let on = app.mini.glass == mode;
+            let label = match mode {
+                MiniGlass::Off => "Solid",
+                MiniGlass::Opacity => "Opacity",
+                MiniGlass::Frosted => "Frosted",
+            };
+            if ui.selectable_label(on, label).clicked() {
+                app.mini.glass = mode;
+            }
+        }
+    });
+    if app.mini.glass != MiniGlass::Off {
+        ui.horizontal(|ui| {
+            for pct in [50u32, 70, 85, 100] {
+                let v = pct as f32 / 100.0;
+                let on = (app.mini.opacity - v).abs() < 0.04;
+                if ui.selectable_label(on, format!("{pct}%")).clicked() {
+                    app.mini.opacity = v;
+                }
+            }
+        });
+        ui.checkbox(&mut app.mini.solid_on_hover, "Solid on hover");
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Mini Lyrics").font(theme::semibold(12.5)).color(theme::text_dim()));
+    ui.horizontal(|ui| {
+        for n in [1u8, 2, 3] {
+            let on = app.mini.lyric_lines == n;
+            if ui.selectable_label(on, format!("{n}L")).clicked() {
+                app.mini.lyric_lines = n;
+            }
+        }
+        ui.separator();
+        for pos in [MiniLyricPos::Top, MiniLyricPos::Bottom] {
+            let on = app.mini.lyric_pos == pos;
+            let lbl = if pos == MiniLyricPos::Top { "Top" } else { "Bottom" };
+            if ui.selectable_label(on, lbl).clicked() {
+                app.mini.lyric_pos = pos;
+                if app.mini.lyrics {
+                    app.mini.set_lyrics(ctx, false);
+                    app.mini.set_lyrics(ctx, true);
+                }
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        for align in [MiniLyricAlign::Center, MiniLyricAlign::Left] {
+            if ui.selectable_label(app.mini.lyric_align == align, align.label()).clicked() {
+                app.mini.lyric_align = align;
+            }
+        }
+        ui.separator();
+        if ui.small_button("A-").clicked() {
+            app.mini.lyric_scale = (app.mini.lyric_scale - 0.1).clamp(LYR_SCALE_MIN, LYR_SCALE_MAX);
+        }
+        if ui.small_button(format!("{}%", (app.mini.lyric_scale * 100.0).round())).clicked() {
+            app.mini.lyric_scale = 1.0;
+        }
+        if ui.small_button("A+").clicked() {
+            app.mini.lyric_scale = (app.mini.lyric_scale + 0.1).clamp(LYR_SCALE_MIN, LYR_SCALE_MAX);
+        }
+    });
+    // Quick timing offset & source switch for the currently playing song.
+    let lyric_info = app.lyrics.as_ref().and_then(|(id, set)| {
+        let dur_ms = app.current().and_then(|t| t.duration).map(|d| d * 1000);
+        let shown = app.lyric_prefs.choose_for(id, set, dur_ms)?;
+        let avail = app.lyric_prefs.available(set);
+        Some((id.clone(), shown, avail))
+    });
+    if let Some((id, shown, avail)) = lyric_info {
+        ui.separator();
+        let off = app.lyric_prefs.song_offset(&id, shown);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Timing:").font(theme::regular(12.0)).color(theme::text_dim()));
+            if ui.small_button("-0.25s").clicked() {
+                app.lyric_prefs.set_song_offset(&id, shown, off - 0.25);
+            }
+            if ui.small_button(format!("{off:+.2}s")).clicked() {
+                app.lyric_prefs.set_song_offset(&id, shown, 0.0);
+            }
+            if ui.small_button("+0.25s").clicked() {
+                app.lyric_prefs.set_song_offset(&id, shown, off + 0.25);
+            }
+        });
+        if avail.len() > 1 {
+            ui.label(egui::RichText::new("Source:").font(theme::regular(12.0)).color(theme::text_dim()));
+            ui.horizontal_wrapped(|ui| {
+                for p in &avail {
+                    if ui.selectable_label(*p == shown, p.name()).clicked() {
+                        if let Some((_, set)) = app.lyrics.as_ref() {
+                            let dur_ms = app.current().and_then(|t| t.duration).map(|d| d * 1000);
+                            app.lyric_prefs.pick_for(&id, set, dur_ms, *p);
+                            app.lyric_view.reset();
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if ui.button("Refresh lyrics").clicked() {
+            app.actions.push(Action::RefreshLyrics);
+            ui.close();
+        }
+    }
 }
 
 /// The line the singer is on: the last one that has started, and where in it they are. The
@@ -902,12 +1289,13 @@ fn cue(app: &mut App, now: f64) -> Option<Cue> {
     let (id, set) = app.lyrics.take()?;
     let cue = timed(app, &id, &set, now);
     app.lyrics = Some((id.clone(), set));
-    cue.map(|(index, shot, t)| Cue { id, index, shot, t })
+    cue.map(|(index, shot, prev_line, next_line, t)| Cue { id, index, shot, prev_line, next_line, t })
 }
 
-fn timed(app: &mut App, id: &str, set: &crate::lyrics::LyricsSet, now: f64) -> Option<(usize, Shot, f64)> {
+fn timed(app: &mut App, id: &str, set: &crate::lyrics::LyricsSet, now: f64) -> Option<(usize, Shot, Option<String>, Option<String>, f64)> {
     use crate::lyrics::Sync;
-    let p = app.lyric_prefs.choose(id, set)?;
+    let dur_ms = app.current().and_then(|t| t.duration).map(|d| d * 1000);
+    let p = app.lyric_prefs.choose_for(id, set, dur_ms)?;
     let lyrics = set.get(p)?;
     if lyrics.sync == Sync::None {
         return None;
@@ -920,9 +1308,14 @@ fn timed(app: &mut App, id: &str, set: &crate::lyrics::LyricsSet, now: f64) -> O
     };
     let pos = app.lyric_clock.tick(pos, playing, now);
     let t = 1000.0 * (pos - app.lyric_prefs.offset(id, p, rich));
-    // A gap keeps the line before it on screen rather than blanking the band.
-    let (index, l) = lyrics.lines.iter().enumerate().filter(|(_, l)| !l.instrumental && !l.text.trim().is_empty() && l.start as f64 <= t).next_back()?;
-    Some((index, shot(l, rich), t))
+    // Collect sung lines so 2-line and 3-line modes can show clean prev/next previews.
+    let sung: Vec<(usize, &crate::lyrics::Line)> =
+        lyrics.lines.iter().enumerate().filter(|(_, l)| !l.instrumental && !l.text.trim().is_empty()).collect();
+    let pos_idx = sung.iter().rposition(|(_, l)| l.start as f64 <= t)?;
+    let (index, l) = sung[pos_idx];
+    let prev_line = pos_idx.checked_sub(1).map(|i| sung[i].1.text.clone());
+    let next_line = sung.get(pos_idx + 1).map(|(_, nl)| nl.text.clone());
+    Some((index, shot(l, rich), prev_line, next_line, t))
 }
 
 /// The line's words with their times, counted in characters from its start — which is what
@@ -962,6 +1355,8 @@ fn lyric_band(app: &mut App, ui: &mut Ui, band: Rect, now: f64) {
                 b.id = c.id;
                 b.index = c.index;
                 b.cur = Some(c.shot);
+                b.prev_line = c.prev_line;
+                b.next_line = c.next_line;
                 b.out = None;
                 b.at = now;
             } else if c.index != b.index {
@@ -971,7 +1366,12 @@ fn lyric_band(app: &mut App, ui: &mut Ui, band: Rect, now: f64) {
                 b.out = b.cur.take().map(|s| (s, now, lit_to));
                 b.index = c.index;
                 b.cur = Some(c.shot);
+                b.prev_line = c.prev_line;
+                b.next_line = c.next_line;
                 b.at = now;
+            } else {
+                b.prev_line = c.prev_line;
+                b.next_line = c.next_line;
             }
             b.t = c.t;
         }
@@ -979,12 +1379,25 @@ fn lyric_band(app: &mut App, ui: &mut Ui, band: Rect, now: f64) {
             let b = &mut app.mini.band;
             b.id.clear();
             b.cur = None;
+            b.prev_line = None;
+            b.next_line = None;
             b.out = None;
         }
     }
     let b = &app.mini.band;
+    let lines_mode = app.mini.lyric_lines.clamp(1, 3);
+    let align = app.mini.lyric_align;
+    let user_scale = app.mini.lyric_scale.clamp(LYR_SCALE_MIN, LYR_SCALE_MAX);
     let lit = crate::preset::paint(&style.sung_color, app.accent_color());
-    let size = (30.0 * style.size.clamp(0.6, 1.6)).min(band.width() / 13.0).max(15.0);
+    let mode_factor = match lines_mode {
+        1 => 1.0,
+        2 => 0.80,
+        _ => 0.68,
+    };
+    let base_size = (30.0 * style.size.clamp(0.6, 1.6) * user_scale * mode_factor)
+        .min(band.width() / 12.0)
+        .min(band.height() * match lines_mode { 1 => 0.42, 2 => 0.30, _ => 0.24 })
+        .max(12.0);
     let Some(cur) = &b.cur else {
         // Nothing to time: say the lyric is still coming only when it actually is.
         if app.lyrics.is_some() {
@@ -996,48 +1409,93 @@ fn lyric_band(app: &mut App, ui: &mut Ui, band: Rect, now: f64) {
         ui.painter().galley(band.center() - g.size() / 2.0, g, color);
         return;
     };
-    let rise = (size * 0.8).min(band.height() * 0.35);
+    let (active_rect, prev_rect, next_rect) = match lines_mode {
+        1 => (band, None, None),
+        2 => {
+            let split = band.top() + band.height() * 0.58;
+            (
+                Rect::from_min_max(band.min, pos2(band.right(), split)),
+                None,
+                Some(Rect::from_min_max(pos2(band.left(), split), band.max)),
+            )
+        }
+        _ => {
+            let top_split = band.top() + band.height() * 0.28;
+            let bot_split = band.top() + band.height() * 0.72;
+            (
+                Rect::from_min_max(pos2(band.left(), top_split), pos2(band.right(), bot_split)),
+                Some(Rect::from_min_max(band.min, pos2(band.right(), top_split))),
+                Some(Rect::from_min_max(pos2(band.left(), bot_split), band.max)),
+            )
+        }
+    };
+    let sub_size = (base_size * 0.78).max(11.0);
+    if let (Some(pr), Some(prev_txt)) = (prev_rect, b.prev_line.as_deref()) {
+        draw_plain_neighbor(ui, pr, band, prev_txt, style, sub_size, theme::with_alpha(lit, 0.30), align);
+    }
+    if let (Some(nr), Some(next_txt)) = (next_rect, b.next_line.as_deref()) {
+        draw_plain_neighbor(ui, nr, band, next_txt, style, sub_size, theme::with_alpha(lit, 0.42), align);
+    }
+    let rise = (base_size * 0.75).min(active_rect.height() * 0.35);
     let mut moving = false;
     if let Some((out, since, lit_to)) = &b.out {
         let q = ((now - since) / RISE).clamp(0.0, 1.0) as f32;
         moving |= q < 1.0;
-        draw_shot(ui, band, out, style, size, lit, Some(*lit_to), -ease(q) * rise, 1.0 - q);
+        draw_shot(ui, active_rect, band, out, style, base_size, lit, Some(*lit_to), -ease(q) * rise, 1.0 - q, align, lines_mode == 1);
     }
     let e = ((now - b.at) / RISE).clamp(0.0, 1.0) as f32;
     moving |= e < 1.0;
-    draw_shot(ui, band, cur, style, size, lit, Some(sung_chars(cur, b.t)), (1.0 - ease(e)) * rise, e);
+    draw_shot(ui, active_rect, band, cur, style, base_size, lit, Some(sung_chars(cur, b.t)), (1.0 - ease(e)) * rise, e, align, lines_mode == 1);
     if moving {
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
 }
 
+fn draw_plain_neighbor(ui: &Ui, slot: Rect, clip_band: Rect, text: &str, style: &crate::preset::LyricStyle, size: f32, color: Color32, align: MiniLyricAlign) {
+    let width = (slot.width() - 32.0).max(40.0);
+    let font = theme::lyric_font_for(&style.font, style.weight, size, text);
+    let g = widgets::galley_wrapped(ui, text, font, color, width, 1);
+    let x = match align {
+        MiniLyricAlign::Center => slot.center().x - g.size().x / 2.0,
+        MiniLyricAlign::Left => slot.left() + 16.0,
+    };
+    let at = pos2(x, slot.center().y - g.size().y / 2.0);
+    ui.painter().with_clip_rect(clip_band).galley(at, g, color);
+}
+
 /// One line of the band at `dy` below its place, faded to `a`: the whole line dim and, up to
 /// character `lit_to`, the same line lit. A row's worth of clip each, so a wrapped line
 /// lights the rows the singing has left behind whole.
-fn draw_shot(ui: &Ui, band: Rect, sh: &Shot, style: &crate::preset::LyricStyle, size: f32, lit: Color32, lit_to: Option<f32>, dy: f32, a: f32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_shot(ui: &Ui, slot: Rect, clip_band: Rect, sh: &Shot, style: &crate::preset::LyricStyle, size: f32, lit: Color32, lit_to: Option<f32>, dy: f32, a: f32, align: MiniLyricAlign, allow_two_rows: bool) {
     if a <= 0.01 {
         return;
     }
-    let width = band.width() - 32.0;
+    let width = (slot.width() - 32.0).max(40.0);
+    let max_rows = if allow_two_rows { 2 } else { 1 };
     let font = theme::lyric_font_for(&style.font, style.weight, size, &sh.text);
     let dim = theme::with_alpha(lit, 0.34 * a);
-    let g = widgets::galley_wrapped(ui, &sh.text, font.clone(), dim, width, 2);
-    let at = band.center() - g.size() / 2.0 + vec2(0.0, dy);
+    let g = widgets::galley_wrapped(ui, &sh.text, font.clone(), dim, width, max_rows);
+    let x = match align {
+        MiniLyricAlign::Center => slot.center().x - g.size().x / 2.0,
+        MiniLyricAlign::Left => slot.left() + 16.0,
+    };
+    let at = pos2(x, slot.center().y - g.size().y / 2.0 + dy);
     // A line on its way in or out is partly outside the band; the strip under it isn't
     // the line's to write on.
-    let p = ui.painter().with_clip_rect(band);
+    let p = ui.painter().with_clip_rect(clip_band);
     p.galley(at, g.clone(), dim);
     let Some(chars) = lit_to else {
         return;
     };
     let color = theme::with_alpha(lit, a);
-    let said = widgets::galley_wrapped(ui, &sh.text, font, color, width, 2);
+    let said = widgets::galley_wrapped(ui, &sh.text, font, color, width, max_rows);
     let (row, edge) = lit_edge(&g, chars);
     for (ri, r) in said.rows.iter().enumerate().take(row + 1) {
-        let right = if ri == row { at.x + edge } else { band.right() };
+        let right = if ri == row { at.x + edge } else { clip_band.right() };
         let top = at.y + r.pos.y;
-        let clip = Rect::from_min_max(pos2(band.left(), top - 1.0), pos2(right + 1.0, top + r.row.size.y + 1.0));
-        p.with_clip_rect(clip.intersect(band)).galley(at, said.clone(), color);
+        let clip = Rect::from_min_max(pos2(clip_band.left(), top - 1.0), pos2(right + 1.0, top + r.row.size.y + 1.0));
+        p.with_clip_rect(clip.intersect(clip_band)).galley(at, said.clone(), color);
     }
 }
 

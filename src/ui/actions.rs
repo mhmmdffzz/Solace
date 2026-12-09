@@ -243,6 +243,15 @@ impl App {
                 }
             }
             Action::Mini(on) => self.mini.request(on),
+            Action::RefreshLyrics => {
+                if let Some(track) = self.playing_track().cloned().or_else(|| self.current().cloned()) {
+                    self.lyrics = None;
+                    self.lyrics_extras = None;
+                    self.lyric_view.reset();
+                    self.backend.request(Req::RefreshLyrics(track));
+                    self.toast("Refreshing lyrics…");
+                }
+            }
             Action::RevertQuality => {
                 // Mark the playing stream's id (a song version differs from the listed id)
                 // so resolve skips hi-res for it, then replay at the same position.

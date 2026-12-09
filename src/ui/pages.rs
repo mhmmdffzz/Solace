@@ -2026,10 +2026,70 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
     let timer = app.sleep_timer_label(now);
     let hires_count = app.hires_sources.iter().filter(|s| !s.trim().is_empty()).count();
     let hires = if hires_count > 0 { format!("Hi-Res ({hires_count})") } else { "Hi-Res Off".to_owned() };
-    let summary = format!("Autoplay {} · Sleep timer {timer} · {hires}", if app.autoplay { "On" } else { "Off" });
-    let keywords = "playback autoplay volume normalization logarithmic play songs not music videos output device headphones pause disconnect sleep timer custom manual automix crossfade length skip non-music sponsorblock hi-res audio addon lossless dolby atmos direct source stream";
+    let summary = format!(
+        "{} · Autoplay {} · Sleep timer {timer} · {hires}",
+        app.audio_quality.short_label(),
+        if app.autoplay { "On" } else { "Off" }
+    );
+    let keywords = "playback audio quality bitrate low data saver normal high lossless codec opus aac autoplay volume normalization logarithmic play songs not music videos output device headphones pause disconnect sleep timer custom manual automix crossfade length skip non-music sponsorblock hi-res audio addon dolby atmos direct source stream";
     settings_collapsible(ui, "playback", "Playback", &summary, keywords, |ui| {
     settings_card(ui, |ui| {
+        let cur_q = app.audio_quality;
+        let mut pick_q: Option<crate::backend::AudioQuality> = None;
+        setting_row(
+            ui,
+            "Audio quality",
+            Some("Streaming quality tier. Low saves data (~48-70 kbps), High uses YouTube's best stream (Opus ~160k or 256k AAC on Premium), and Lossless prioritizes configured Hi-Res addons."),
+            |ui| {
+                let btn = dropdown_button(ui, cur_q.label(), 210.0, "Audio quality");
+                egui::Popup::menu(&btn).show(|ui| {
+                    ui.set_width(210.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.add_space(4.0);
+                    for q in crate::backend::AudioQuality::ALL {
+                        if option_row(ui, q.label(), q == cur_q).clicked() {
+                            pick_q = Some(q);
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+            },
+        );
+        if let Some(q) = pick_q {
+            app.audio_quality = q;
+            app.high_quality = matches!(q, crate::backend::AudioQuality::High | crate::backend::AudioQuality::Lossless);
+            app.backend.set_audio_quality(q);
+            app.toast(format!("Audio quality: {} (applies on next track)", q.short_label()));
+        }
+        divider(ui);
+        let cur_codec = app.codec_pref;
+        let mut pick_codec: Option<crate::backend::CodecPref> = None;
+        setting_row(
+            ui,
+            "Preferred codec",
+            Some("Auto picks Opus for best efficiency on YouTube; switch to AAC if you prefer M4A/AAC playback."),
+            |ui| {
+                let btn = dropdown_button(ui, cur_codec.label(), 210.0, "Preferred codec");
+                egui::Popup::menu(&btn).show(|ui| {
+                    ui.set_width(210.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.add_space(4.0);
+                    for c in crate::backend::CodecPref::ALL {
+                        if option_row(ui, c.label(), c == cur_codec).clicked() {
+                            pick_codec = Some(c);
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+            },
+        );
+        if let Some(c) = pick_codec {
+            app.codec_pref = c;
+            app.backend.set_codec_pref(c);
+        }
+        divider(ui);
         setting_row(ui, "Autoplay", Some("Keep playing similar songs when the queue ends."), |ui| {
             toggle(ui, &mut app.autoplay, "Autoplay");
         });
@@ -2238,6 +2298,11 @@ fn hires_sources_editor(app: &mut App, ui: &mut Ui) {
                 app.hires_sources.push(link);
                 app.hires_sources = super::dedupe_hires(app.hires_sources.iter().map(String::as_str));
                 app.backend.set_hires_source(&live_sources(app));
+                if app.audio_quality != crate::backend::AudioQuality::Lossless {
+                    app.audio_quality = crate::backend::AudioQuality::Lossless;
+                    app.high_quality = true;
+                    app.backend.set_audio_quality(crate::backend::AudioQuality::Lossless);
+                }
             }
             app.hires_draft.clear();
             app.hires_adding = false;
@@ -2262,11 +2327,12 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         super::backup::refresh_cache_size(app.backend.data_dir().to_path_buf(), app.cache_bytes.clone(), ui.ctx().clone());
     }
     let cached = *app.cache_bytes.lock().unwrap();
+    let song_cache = crate::backend::song_cache_label(app.song_cache_mb);
     let summary = match cached {
-        Some(bytes) => format!("Offline folder · Cache {}", super::backup::format_bytes(bytes)),
-        None => "Offline folder · Cache & storage".to_owned(),
+        Some(bytes) => format!("Song cache {song_cache} · Cache {}", super::backup::format_bytes(bytes)),
+        None => format!("Song cache {song_cache} · Offline folder"),
     };
-    let keywords = "downloads download folder offline cache clear cache storage artwork lyrics metadata";
+    let keywords = "downloads download folder offline cache audio song cache lru disk clear cache storage artwork lyrics metadata";
     settings_collapsible(ui, "downloads", "Downloads", &summary, keywords, |ui| {
         if settings_group_shown(ui) {
             ui.label(
@@ -2287,6 +2353,37 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                     crate::downloads::open_folder();
                 }
             });
+            divider(ui);
+            let cur_cache = app.song_cache_mb;
+            let mut pick_cache: Option<u32> = None;
+            setting_row(
+                ui,
+                "Audio song cache",
+                Some("Automatically keep recently streamed songs in an LRU disk cache so replays start instantly with zero buffering. Oldest songs are evicted automatically when full."),
+                |ui| {
+                    let lbl = crate::backend::song_cache_label(cur_cache);
+                    let btn = dropdown_button(ui, &lbl, 160.0, "Audio song cache");
+                    egui::Popup::menu(&btn).show(|ui| {
+                        ui.set_width(160.0);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                        ui.add_space(4.0);
+                        for &mb in crate::backend::SONG_CACHE_CHOICES_MB {
+                            let opt = crate::backend::song_cache_label(mb);
+                            if option_row(ui, &opt, mb == cur_cache).clicked() {
+                                pick_cache = Some(mb);
+                                ui.close();
+                            }
+                        }
+                        ui.add_space(4.0);
+                    });
+                },
+            );
+            if let Some(mb) = pick_cache {
+                app.song_cache_mb = mb;
+                app.backend.set_song_cache_mb(mb);
+                app.cache_checked = false;
+                app.toast(format!("Audio song cache: {}", crate::backend::song_cache_label(mb)));
+            }
             divider(ui);
             let cached = *app.cache_bytes.lock().unwrap();
             let cache_desc = match cached {
@@ -2316,9 +2413,18 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         .map_or(app.lyric_prefs.target.as_str(), |(_, n)| n);
     let trans = if app.show_trans { format!("Translate {lang}") } else { "Translation Off".to_owned() };
     let summary = format!("{} · {trans} · Romanization {}", app.lyric_accent.label(), if app.show_roman { "On" } else { "Off" });
-    let keywords = "lyrics romanization translation translate into language lyric accent glow neon text size timing offset word-synced line-synced trim sources providers";
+    let keywords = "lyrics smart recommended auto select romanization translation translate into language lyric accent glow neon text size timing offset word-synced line-synced trim sources providers";
     settings_collapsible(ui, "lyrics", "Lyrics", &summary, keywords, |ui| {
     settings_card(ui, |ui| {
+        setting_row(
+            ui,
+            "Smart recommended source",
+            Some("Automatically pick the best-matching lyrics source for each song using sync quality, duration fit, and cross-source consensus (avoids wrong-song matches). Manual picks per song still take priority."),
+            |ui| {
+                toggle(ui, &mut app.lyric_prefs.smart_select, "Smart recommended source");
+            },
+        );
+        divider(ui);
         setting_row(ui, "Romanization", Some("Japanese, Korean, Chinese, Cyrillic and other scripts in Latin letters. Timed with the lyrics when the source has it."), |ui| {
             toggle(ui, &mut app.show_roman, "Romanization");
         });
@@ -2471,7 +2577,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
     } else {
         format!("{preset_name} · {} · {accent_label}", app.np_stage.short_label())
     };
-    let keywords = "appearance theme solace glass midnight apple music stage now playing recover burn vinyl spinning record hero modern player youtube tv eblp even better lyrics plus focus opacity karaoke accent color pure white animated background pulse music beat synced artwork lastwave cover motion animated artwork font hidden playlists stats for nerds artist pages signature service";
+    let keywords = "appearance theme solace glass midnight apple music stage now playing recover burn vinyl spinning record hero modern player youtube tv eblp even better lyrics plus focus opacity karaoke accent color pure white animated background pulse music beat synced artwork lastwave cover motion mini player transparency frosted glass acrylic solid hover mini lyrics lines position alignment height font hidden playlists stats for nerds artist pages signature service";
     settings_collapsible(ui, "appearance", "Appearance", &summary, keywords, |ui| {
     settings_card(ui, |ui| {
         let current_preset = crate::preset::get(&app.theme_id);
@@ -2573,6 +2679,148 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         setting_row(ui, "Beat-synced artwork", Some("Now Playing album art pulses and drifts gently with the bass & rhythm (LastWave-style). Off in Low-spec mode."), |ui| {
             toggle(ui, &mut app.beat_cover, "Beat-synced artwork");
         });
+        divider(ui);
+        let cur_glass = app.mini.glass;
+        let mut pick_glass: Option<super::mini::MiniGlass> = None;
+        setting_row(
+            ui,
+            "Mini player transparency",
+            Some("Choose Window Opacity (lightweight translucent strip) or Frosted Glass (Windows 11 DWM Acrylic blur with crisp text and cover). Full window always stays 100% solid."),
+            |ui| {
+                let btn = dropdown_button(ui, cur_glass.label(), 200.0, "Mini player transparency");
+                egui::Popup::menu(&btn).show(|ui| {
+                    ui.set_width(200.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.add_space(4.0);
+                    for mode in super::mini::MiniGlass::ALL {
+                        if option_row(ui, mode.label(), mode == cur_glass).clicked() {
+                            pick_glass = Some(mode);
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+            },
+        );
+        if let Some(mode) = pick_glass {
+            app.mini.glass = mode;
+        }
+        if app.mini.glass != super::mini::MiniGlass::Off {
+            divider(ui);
+            setting_row(ui, "Mini player opacity", Some("Base transparency level when the mini player is idle (30% - 100%)."), |ui| {
+                let v = &mut app.mini.opacity;
+                if ui.add_enabled(*v < super::mini::OPACITY_MAX - 0.01, egui::Button::new("+").min_size(vec2(28.0, 26.0))).clicked() {
+                    *v = ((*v + 0.05) * 20.0).round() / 20.0;
+                }
+                ui.label(egui::RichText::new(format!("{:.0}%", *v * 100.0)).font(theme::semibold(13.0)));
+                if ui.add_enabled(*v > super::mini::OPACITY_MIN + 0.01, egui::Button::new("−").min_size(vec2(28.0, 26.0))).clicked() {
+                    *v = ((*v - 0.05) * 20.0).round() / 20.0;
+                }
+            });
+            divider(ui);
+            setting_row(ui, "Mini player solid on hover", Some("Automatically brighten the mini player to 100% when your cursor moves over it."), |ui| {
+                toggle(ui, &mut app.mini.solid_on_hover, "Mini player solid on hover");
+            });
+        }
+        divider(ui);
+        let cur_lines = app.mini.lyric_lines;
+        let mut pick_lines: Option<u8> = None;
+        setting_row(
+            ui,
+            "Mini player lyrics layout",
+            Some("Adjust how many lyric lines show in the mini player. You can also drag its top/bottom edge to resize height, Ctrl+Scroll for font size, or right-click for quick controls."),
+            |ui| {
+                let lbl = match cur_lines {
+                    2 => "2 lines (active + next)",
+                    3 => "3 lines (prev / active / next)",
+                    _ => "1 line (active only)",
+                };
+                let btn = dropdown_button(ui, lbl, 210.0, "Mini player lyrics layout");
+                egui::Popup::menu(&btn).show(|ui| {
+                    ui.set_width(210.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.add_space(4.0);
+                    for (n, name) in [(1u8, "1 line (active only)"), (2, "2 lines (active + next)"), (3, "3 lines (prev / active / next)")] {
+                        if option_row(ui, name, n == cur_lines).clicked() {
+                            pick_lines = Some(n);
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+            },
+        );
+        if let Some(n) = pick_lines {
+            app.mini.lyric_lines = n;
+        }
+        divider(ui);
+        let cur_pos = app.mini.lyric_pos;
+        let mut pick_pos: Option<super::mini::MiniLyricPos> = None;
+        setting_row(ui, "Mini lyrics position", Some("Place the mini player lyric band above or below the controls strip."), |ui| {
+            let btn = dropdown_button(ui, cur_pos.label(), 160.0, "Mini lyrics position");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(160.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for pos in [super::mini::MiniLyricPos::Top, super::mini::MiniLyricPos::Bottom] {
+                    if option_row(ui, pos.label(), pos == cur_pos).clicked() {
+                        pick_pos = Some(pos);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        if let Some(pos) = pick_pos {
+            app.mini.lyric_pos = pos;
+        }
+        divider(ui);
+        let cur_align = app.mini.lyric_align;
+        let mut pick_align: Option<super::mini::MiniLyricAlign> = None;
+        setting_row(ui, "Mini lyrics alignment", Some("Center or left-align lyrics inside the mini player band."), |ui| {
+            let btn = dropdown_button(ui, cur_align.label(), 160.0, "Mini lyrics alignment");
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_width(160.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for a in [super::mini::MiniLyricAlign::Center, super::mini::MiniLyricAlign::Left] {
+                    if option_row(ui, a.label(), a == cur_align).clicked() {
+                        pick_align = Some(a);
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        if let Some(a) = pick_align {
+            app.mini.lyric_align = a;
+        }
+        divider(ui);
+        setting_row(ui, "Mini lyrics text size", Some("Independent lyric font scale for the mini player (70% - 150%)."), |ui| {
+            let v = &mut app.mini.lyric_scale;
+            if ui.add_enabled(*v < super::mini::LYR_SCALE_MAX - 0.01, egui::Button::new("+").min_size(vec2(28.0, 26.0))).clicked() {
+                *v = ((*v + 0.1) * 10.0).round() / 10.0;
+            }
+            ui.label(egui::RichText::new(format!("{:.0}%", *v * 100.0)).font(theme::semibold(13.0)));
+            if ui.add_enabled(*v > super::mini::LYR_SCALE_MIN + 0.01, egui::Button::new("−").min_size(vec2(28.0, 26.0))).clicked() {
+                *v = ((*v - 0.1) * 10.0).round() / 10.0;
+            }
+        });
+        divider(ui);
+        let mut new_band_h: Option<f32> = None;
+        setting_row(ui, "Mini lyrics height", Some("Band height in points when mini player lyrics are open (68 - 220 pt)."), |ui| {
+            let h = app.mini.lyric_height;
+            if ui.add_enabled(h < super::mini::LYR_MAX_H - 1.0, egui::Button::new("+").min_size(vec2(28.0, 26.0))).clicked() {
+                new_band_h = Some((h + 16.0).min(super::mini::LYR_MAX_H));
+            }
+            ui.label(egui::RichText::new(format!("{:.0} px", h)).font(theme::semibold(13.0)));
+            if ui.add_enabled(h > super::mini::LYR_MIN_H + 1.0, egui::Button::new("−").min_size(vec2(28.0, 26.0))).clicked() {
+                new_band_h = Some((h - 16.0).max(super::mini::LYR_MIN_H));
+            }
+        });
+        if let Some(h) = new_band_h {
+            app.mini.set_lyric_height(ui.ctx(), h);
+        }
         divider(ui);
         setting_row(ui, "Animated artwork", Some("Apple's moving album covers in Now Playing, the player and the tiles you hover. Costs memory while a song plays, and gives it back when the song ends."), |ui| {
             if toggle(ui, &mut app.animated_artwork, "Animated artwork").changed() && !app.animated_artwork {

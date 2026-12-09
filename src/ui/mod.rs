@@ -457,6 +457,8 @@ pub enum Action {
     OpenNowPlaying(bool),
     /// Into the mini player (true) or back to the full window.
     Mini(bool),
+    /// Force re-fetch lyrics for the currently playing song, bypassing cache.
+    RefreshLyrics,
     /// Play/pause what's already loaded (a card's button on the playing item).
     TogglePlay,
     /// Drop the hi-res stream and replay the current song from YouTube at the same spot.
@@ -717,6 +719,9 @@ pub struct App {
     normalize: bool,
     log_volume: bool,
     high_quality: bool,
+    audio_quality: crate::backend::AudioQuality,
+    codec_pref: crate::backend::CodecPref,
+    song_cache_mb: u32,
     /// Play an official music video as its song version when one is found.
     play_songs: bool,
     /// The song version playing in place of the current music video.
@@ -993,12 +998,22 @@ impl App {
         crate::downloads::init(backend.data_dir(), &get("download_dir").unwrap_or_default());
         crate::lastfm::init(backend.data_dir());
         let logged_in = backend.is_logged_in();
-        // Before any request: a song started at launch (dev hooks) must see this setting.
-        backend.set_high_quality(get("high_quality").is_none_or(|v| v == "1"));
-        // Before any request: a song started at launch must see the hi-res source too.
+        // Before any request: a song started at launch must see the hi-res source & audio quality.
         let hires_source = get("hires_source").unwrap_or_default();
         let hires_sources: Vec<String> = dedupe_hires(hires_source.lines().map(str::trim).filter(|l| !l.is_empty()));
         backend.set_hires_source(&hires_sources.join("\n"));
+        let high_quality = get("high_quality").is_none_or(|v| v == "1");
+        let audio_quality = match get("audio_quality") {
+            Some(ref k) if !k.is_empty() => crate::backend::AudioQuality::from_key(k),
+            _ if !hires_sources.is_empty() => crate::backend::AudioQuality::Lossless,
+            _ if high_quality => crate::backend::AudioQuality::High,
+            _ => crate::backend::AudioQuality::Normal,
+        };
+        let codec_pref = get("codec_pref").as_deref().map(crate::backend::CodecPref::from_key).unwrap_or_default();
+        let song_cache_mb = get("song_cache_mb").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        backend.set_audio_quality(audio_quality);
+        backend.set_codec_pref(codec_pref);
+        backend.set_song_cache_mb(song_cache_mb);
         let prefer_atmos = get("prefer_atmos").is_some_and(|v| v == "1");
         backend.set_prefer_atmos(prefer_atmos);
         let show_nerd_stats = get("show_nerd_stats").is_some_and(|v| v == "1");
@@ -1118,7 +1133,10 @@ impl App {
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
             normalize: get("normalize").is_none_or(|v| v == "1"),
             log_volume: get("log_volume").is_none_or(|v| v == "1"),
-            high_quality: get("high_quality").is_none_or(|v| v == "1"),
+            high_quality,
+            audio_quality,
+            codec_pref,
+            song_cache_mb,
             play_songs: get("play_songs").is_none_or(|v| v == "1"),
             playing_as: None,
             output_device: get("output_device").filter(|d| !d.is_empty()).map(|id| (id, get("output_device_name").unwrap_or_default())),
@@ -1820,6 +1838,14 @@ impl App {
 
 
 impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.mini.frosted_active() {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        let c = shell::base_color(self);
+        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         dev_pace();
         self.lyric_view.release_hidden(ctx.cumulative_pass_nr());
@@ -1980,17 +2006,27 @@ impl eframe::App for App {
         titlebar::set_fullscreen(&ctx, self.fullscreen);
         // The mini player, or nothing but the background while the window changes size.
         let layout = self.mini.layout(&ctx);
+        // Apply mini player transparency / frosted glass (always restores solid 100% on full window).
+        self.mini.apply_glass(&ctx, layout == mini::Layout::Mini, self.low_spec);
         // The strip's window is cut to the same corner as the artwork it frames; the
         // full window keeps its corners.
         crate::fullscreen::set_rounded((layout == mini::Layout::Mini).then(|| (theme::thumb_radius() + 1.0) * ctx.pixels_per_point()));
         if layout != mini::Layout::Full {
-            shell::background(self, ui, screen, now, None);
+            if !self.mini.frosted_active() {
+                shell::background(self, ui, screen, now, None);
+            }
             if layout == mini::Layout::Mini {
                 mini::strip(self, ui, now);
-                titlebar::resize_sides(&ctx);
+                if self.mini.lyrics {
+                    titlebar::resize_edges(&ctx);
+                } else {
+                    titlebar::resize_sides(&ctx);
+                }
                 // "Sign in to like songs" and such: shown here too, not timed out unseen.
                 shell::toast(self, &ctx, now);
-                self.mini.fade_in(&ctx, now, shell::base_color(self));
+                if !self.mini.frosted_active() {
+                    self.mini.fade_in(&ctx, now, shell::base_color(self));
+                }
             }
             dev_screenshot(&ctx, now);
             return;
@@ -2171,6 +2207,9 @@ impl eframe::App for App {
         storage.set_string("pause_on_disconnect", b(self.pause_on_disconnect));
         storage.set_string("log_volume", b(self.log_volume));
         storage.set_string("high_quality", b(self.high_quality));
+        storage.set_string("audio_quality", self.audio_quality.key().into());
+        storage.set_string("codec_pref", self.codec_pref.key().into());
+        storage.set_string("song_cache_mb", self.song_cache_mb.to_string());
         storage.set_string("play_songs", b(self.play_songs));
         let folder = crate::downloads::folder();
         storage.set_string("download_dir", if folder == crate::downloads::default_folder() { String::new() } else { folder.display().to_string() });

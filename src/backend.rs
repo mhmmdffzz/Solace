@@ -4,9 +4,9 @@
 //! Playback resolution also lives here: resolve stream → start progressive download →
 //! build the decoder on a blocking thread → hand it to the audio engine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use crossbeam_channel::Sender;
 use tokio::runtime::Runtime;
@@ -17,6 +17,131 @@ use crate::lyrics::{self, LyricsSet};
 use crate::model::{self, Card, Target, Thumb, Track, sized};
 use crate::stream::{self, Shared};
 use crate::{hires, innertube, jsc, webmusic, ytdlp, ytm, ytmapi};
+
+/// Streaming audio quality preference (`Settings -> Playback`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AudioQuality {
+    Low = 0,
+    Normal = 1,
+    #[default]
+    High = 2,
+    Lossless = 3,
+}
+
+impl AudioQuality {
+    pub const ALL: [Self; 4] = [Self::Low, Self::Normal, Self::High, Self::Lossless];
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Low,
+            1 => Self::Normal,
+            3 => Self::Lossless,
+            _ => Self::High,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+            Self::Lossless => "lossless",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "low" => Self::Low,
+            "normal" => Self::Normal,
+            "lossless" => Self::Lossless,
+            _ => Self::High,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low (Data Saver)",
+            Self::Normal => "Normal (~128 kbps)",
+            Self::High => "High (Best YouTube)",
+            Self::Lossless => "Lossless / Hi-Res",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Normal => "Normal",
+            Self::High => "High",
+            Self::Lossless => "Lossless",
+        }
+    }
+}
+
+/// Preferred YouTube audio container/codec (`Settings -> Playback`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CodecPref {
+    #[default]
+    Auto = 0,
+    Aac = 1,
+}
+
+impl CodecPref {
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Aac];
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Aac,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Aac => "aac",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "aac" => Self::Aac,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Opus / Best)",
+            Self::Aac => "AAC (M4A)",
+        }
+    }
+}
+
+/// Disk budget choices (MB) for the automatic LRU audio song cache. `0` = Off.
+pub const SONG_CACHE_CHOICES_MB: &[u32] = &[0, 250, 500, 1024, 2048];
+
+pub fn song_cache_label(mb: u32) -> String {
+    match mb {
+        0 => "Off".to_owned(),
+        1024 => "1 GB".to_owned(),
+        2048 => "2 GB".to_owned(),
+        n => format!("{n} MB"),
+    }
+}
+
+pub fn yt_itags(quality: AudioQuality, codec: CodecPref, force_aac: bool) -> &'static [u64] {
+    if force_aac {
+        return &[140, 139];
+    }
+    match (quality, codec) {
+        (AudioQuality::Low, CodecPref::Auto) => &[249, 250, 139, 140, 251],
+        (AudioQuality::Low, CodecPref::Aac) => &[139, 140, 249, 250, 251],
+        (AudioQuality::Normal, CodecPref::Auto) => &[140, 250, 251, 139, 249],
+        (AudioQuality::Normal, CodecPref::Aac) => &[140, 139, 250, 251],
+        (AudioQuality::High | AudioQuality::Lossless, CodecPref::Auto) => &[251, 140, 139],
+        (AudioQuality::High | AudioQuality::Lossless, CodecPref::Aac) => &[140, 251, 139],
+    }
+}
 
 pub enum Req {
     /// Home feed, optionally filtered by a mood chip's params.
@@ -56,6 +181,8 @@ pub enum Req {
     /// song version of, which then plays it from the file (offline too).
     Download { track: Track, for_video: Option<String> },
     Lyrics(Track),
+    /// Force re-fetch lyrics bypassing disk & memory cache.
+    RefreshLyrics(Track),
     /// SponsorBlock's parts of a video to skip.
     Segments { video_id: String },
     /// Romanization and translation for the lyric lines of one source.
@@ -128,7 +255,7 @@ impl Req {
             Req::ServerQueue => "Queue from other devices",
             Req::Upload(_) => "Upload",
             Req::Download { .. } => "Download",
-            Req::Lyrics(_) => "Lyrics",
+            Req::Lyrics(_) | Req::RefreshLyrics(_) => "Lyrics",
             Req::Segments { .. } => "SponsorBlock",
             Req::LyricsExtras { .. } => "Translation",
             Req::Art { .. } => "Art",
@@ -158,7 +285,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::CheckHiResSource { .. } | Req::Prefetch { .. } | Req::WarmSongs(_) | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::CheckHiResSource { .. } | Req::Prefetch { .. } | Req::WarmSongs(_) | Req::HomeMore(_) | Req::Lyrics(_) | Req::RefreshLyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. })
     }
 }
 
@@ -505,6 +632,12 @@ pub struct Backend {
     /// High quality: with Premium, every song goes through the signed-in web player
     /// for its 256 kbps stream instead of the anonymous 128 kbps one.
     hq: Arc<std::sync::atomic::AtomicBool>,
+    /// Streaming audio quality preference (`AudioQuality as u8`).
+    audio_quality: Arc<AtomicU8>,
+    /// Preferred YouTube codec (`CodecPref as u8`).
+    codec_pref: Arc<AtomicU8>,
+    /// Automatic LRU audio song cache limit in MB (`0` = Off).
+    song_cache_mb: Arc<AtomicU32>,
     /// The listener's hi-res addons, in the order their links were given.
     hires: Arc<std::sync::RwLock<Vec<Arc<hires::Client>>>>,
     /// Ask the addons for Dolby Atmos renditions when they offer one.
@@ -576,6 +709,9 @@ impl Backend {
             jsc,
             premium: Arc::new(tokio::sync::Mutex::new(Err(None))),
             hq: Default::default(),
+            audio_quality: Arc::new(AtomicU8::new(AudioQuality::High as u8)),
+            codec_pref: Arc::new(AtomicU8::new(CodecPref::Auto as u8)),
+            song_cache_mb: Arc::new(AtomicU32::new(0)),
             hires: Default::default(),
             atmos: Default::default(),
             disable_direct: Default::default(),
@@ -807,7 +943,11 @@ impl Backend {
                 Req::Upload(files) => self.upload(&files).await?,
                 Req::Lyrics(track) => {
                     let video_id = track.id.clone();
-                    Resp::Lyrics { lyrics: self.lyrics_for(&track).await, video_id }
+                    Resp::Lyrics { lyrics: self.lyrics_for(&track, false).await, video_id }
+                }
+                Req::RefreshLyrics(track) => {
+                    let video_id = track.id.clone();
+                    Resp::Lyrics { lyrics: self.lyrics_for(&track, true).await, video_id }
                 }
                 Req::Segments { video_id } => {
                     let segments = crate::sponsorblock::segments(&self.http(), &video_id).await?;
@@ -1084,7 +1224,7 @@ impl Backend {
         Ok(())
     }
 
-    async fn lyrics_for(&self, t: &Track) -> LyricsSet {
+    async fn lyrics_for(&self, t: &Track, force_refresh: bool) -> LyricsSet {
         let artist = t.artist_line();
         let query = lyrics::Query {
             video_id: &t.id,
@@ -1096,10 +1236,23 @@ impl Backend {
                 None => self.stream_duration(&t.id).await,
             },
         };
-        let mut set = self.lyrics.fetch(&query).await.unwrap_or_else(|e| {
+        let mut set = self.lyrics.fetch_with(&query, force_refresh, None).await.unwrap_or_else(|e| {
             log::warn!("lyrics failed: {e:#}");
             LyricsSet::default()
         });
+        // If no synced lyrics were found (or on manual refresh with empty results), ask YouTube
+        // Music's native lyrics tab as a fallback so new/niche tracks still show lyrics.
+        let has_synced = set.sources.iter().any(|s| s.sync != crate::lyrics::Sync::None);
+        let has_ytm = set.sources.iter().any(|s| s.provider == crate::lyrics::Provider::YtmNativePlain);
+        if (!has_synced || set.sources.is_empty()) && !has_ytm {
+            if let Ok(Some(plain)) = tokio::time::timeout(std::time::Duration::from_secs(5), ytm::song_lyrics(&self.api, &t.id)).await {
+                if let Ok(merged) = self.lyrics.fetch_with(&query, true, Some(plain)).await
+                    && !merged.sources.is_empty()
+                {
+                    set = merged;
+                }
+            }
+        }
         // Dev hook: YTM_LYRICS_FAIL=<source key>[,<key>…] makes those sources come back empty.
         if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
             set.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
@@ -1451,20 +1604,47 @@ impl Backend {
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id)).await? {
             return Ok(shared);
         }
+        let quality = self.audio_quality();
+        let codec = self.codec_pref();
+        let cache_mb = self.song_cache_mb.load(Ordering::Relaxed);
+        let cache_key = song_cache_key(video_id, quality, codec);
+        if cache_mb > 0 {
+            let dir = self.data_dir.join("song-cache").join("audio");
+            let key_read = cache_key.clone();
+            if let Some(shared) = tokio::task::spawn_blocking(move || load_cached_song(&dir, &key_read)).await? {
+                log::info!("song-cache hit: {video_id} ({}/{})", quality.key(), codec.key());
+                return Ok(shared);
+            }
+        }
         let (source, s) = self.resolve(video_id, false, track, !self.disable_direct.load(Ordering::Relaxed), prefetch).await?;
         // Atmos arrives already decoded: a complete buffer, no download to run.
         if let Some(data) = s.data {
             return Ok(Shared::from_bytes_with_format(data, s.duration_ms, s.loudness_db, s.format, s.info));
         }
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, prefetch);
-        self.rt.spawn(stream::download(
-            self.http(),
-            s.url,
-            s.user_agent,
-            shared.clone(),
-            Some(self.refresher(source, video_id, s.format, track.cloned())),
-            s.ranging,
-        ));
+        let http = self.http();
+        let refresher = Some(self.refresher(source, video_id, s.format, track.cloned()));
+        let shared_dl = shared.clone();
+        let cache_dir = self.data_dir.join("song-cache").join("audio");
+        let cache_limit = self.song_cache_mb.clone();
+        self.rt.spawn(async move {
+            stream::download(http, s.url, s.user_agent, shared_dl.clone(), refresher, s.ranging).await;
+            let limit_mb = cache_limit.load(Ordering::Relaxed);
+            if limit_mb > 0 && shared_dl.error().is_none() && shared_dl.is_complete() {
+                if let Some(bytes) = shared_dl.bytes() {
+                    let limit_bytes = (limit_mb as u64) * 1024 * 1024;
+                    if (bytes.len() as u64) <= (limit_bytes / 2).max(16 * 1024 * 1024) {
+                        let meta = SongCacheMeta::from_shared(&shared_dl);
+                        if let Some(meta) = meta {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                save_cached_song(&cache_dir, &cache_key, &bytes, &meta, limit_bytes);
+                            })
+                            .await;
+                        }
+                    }
+                }
+            }
+        });
         Ok(shared)
     }
 
@@ -1510,9 +1690,11 @@ impl Backend {
     /// addon source first (playback only). `prefetch`: only somewhere to start is needed,
     /// so a source that would have to be fetched and decoded whole is left for the play.
     async fn resolve(&self, video_id: &str, best: bool, track: Option<&Track>, allow_hires: bool, prefetch: bool) -> anyhow::Result<(Source, ResolvedStream)> {
-        // The listener's addons answer for the songs they have; when they miss, YouTube plays.
+        let quality = self.audio_quality();
+        let codec = self.codec_pref();
+        // The listener's addons answer when Lossless/Hi-Res quality is active; when they miss, YouTube plays.
         let reverted = self.reverted.lock().unwrap().contains(video_id);
-        let hires = if allow_hires && !reverted { self.hires.read().unwrap().clone() } else { Vec::new() };
+        let hires = if allow_hires && quality == AudioQuality::Lossless && !reverted { self.hires.read().unwrap().clone() } else { Vec::new() };
         if let Some(track) = track
             && !hires.is_empty()
         {
@@ -1528,7 +1710,7 @@ impl Backend {
                 Err(_) => log::info!("{video_id}: the hi-res sources gave no answer in {HIRES_WAIT:?}"),
             }
         }
-        let hq = best || self.hq.load(Ordering::Relaxed);
+        let hq = best || (self.hq.load(Ordering::Relaxed) && matches!(quality, AudioQuality::High | AudioQuality::Lossless));
         if best
             && !self.jsc.ready()
             && let Some(session) = self.api.account()
@@ -1541,8 +1723,8 @@ impl Backend {
         // install, a new player version: ~5 s or more), play standard quality at once.
         // Without Premium it's never prepared, and standard quality is all there is.
         let solver_ready = self.jsc.ready();
-        let opus = if best { stream::Format::Aac } else { stream::Format::Opus };
-        let cache_key = format!("{video_id}:{hq}:{solver_ready}:{}", opus == stream::Format::Opus);
+        let opus = if best || codec == CodecPref::Aac { stream::Format::Aac } else { stream::Format::Opus };
+        let cache_key = format!("{video_id}:{hq}:{solver_ready}:{}:{}", quality.key(), codec.key());
         if !best {
             const RESOLVED_TTL: std::time::Duration = std::time::Duration::from_secs(20 * 60);
             let cached = {
@@ -1620,7 +1802,10 @@ impl Backend {
             data: None,
         };
         Ok(match source {
-            Source::VisionOs => plain(self.visionos_stream(video_id, format == stream::Format::Opus).await?, innertube::UA),
+            Source::VisionOs => {
+                let itags = yt_itags(self.audio_quality(), self.codec_pref(), format == stream::Format::Aac);
+                plain(self.visionos_stream(video_id, itags).await?, innertube::UA)
+            }
             Source::WebMusic => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
                 plain(session.audio_stream(&self.http(), &self.jsc, video_id).await?, webmusic::UA)
@@ -1708,18 +1893,55 @@ impl Backend {
         }
     }
 
-    async fn visionos_stream(&self, video_id: &str, opus: bool) -> anyhow::Result<innertube::Stream> {
+    async fn visionos_stream(&self, video_id: &str, itags: &[u64]) -> anyhow::Result<innertube::Stream> {
         let vd = self.api.visitor_data(false).await?;
-        match innertube::audio_stream(&self.http(), video_id, &vd, opus).await {
+        match innertube::audio_stream(&self.http(), video_id, &vd, itags).await {
             Ok(s) => Ok(s),
             Err(e) if needs_account(&e) => Err(e),
             Err(e) => {
                 // A stale/flagged visitor ID is the usual cause; retry once with a fresh one.
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
                 let vd = self.api.visitor_data(true).await?;
-                innertube::audio_stream(&self.http(), video_id, &vd, opus).await
+                innertube::audio_stream(&self.http(), video_id, &vd, itags).await
             }
         }
+    }
+
+    pub fn audio_quality(&self) -> AudioQuality {
+        AudioQuality::from_u8(self.audio_quality.load(Ordering::Relaxed))
+    }
+
+    pub fn codec_pref(&self) -> CodecPref {
+        CodecPref::from_u8(self.codec_pref.load(Ordering::Relaxed))
+    }
+
+    pub fn set_audio_quality(&self, q: AudioQuality) {
+        self.audio_quality.store(q as u8, Ordering::Relaxed);
+        self.hq.store(matches!(q, AudioQuality::High | AudioQuality::Lossless), Ordering::Relaxed);
+        self.resolved_cache.lock().unwrap().clear();
+        if let Some((_, old)) = self.prefetched.lock().unwrap().take() {
+            old.cancel();
+        }
+    }
+
+    pub fn set_codec_pref(&self, c: CodecPref) {
+        self.codec_pref.store(c as u8, Ordering::Relaxed);
+        self.resolved_cache.lock().unwrap().clear();
+        if let Some((_, old)) = self.prefetched.lock().unwrap().take() {
+            old.cancel();
+        }
+    }
+
+    pub fn set_song_cache_mb(&self, mb: u32) {
+        self.song_cache_mb.store(mb, Ordering::Relaxed);
+        let dir = self.data_dir.join("song-cache").join("audio");
+        self.rt.spawn_blocking(move || {
+            if mb == 0 {
+                let _ = std::fs::remove_dir_all(&dir);
+            } else {
+                trim_song_cache(&dir, (mb as u64) * 1024 * 1024);
+            }
+        });
     }
 
     /// Webview profile used by the sign-in window.
@@ -1767,7 +1989,7 @@ impl Backend {
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
             return;
         }
-        if self.reverted.lock().unwrap().contains(&video_id) {
+        if self.audio_quality() != AudioQuality::Lossless || self.reverted.lock().unwrap().contains(&video_id) {
             return;
         }
         let hires = self.hires.read().unwrap().clone();
@@ -2086,5 +2308,138 @@ mod explore_tests {
         let t = |id: &str| model::Track { id: id.into(), title: id.into(), artists: vec![], album: None, duration: None, thumbs: vec![], track_nr: None, plays: None, music_video: false };
         let out = weave(vec![vec![t("s1"), t("s2"), t("s3")], vec![t("v1"), t("s2"), t("v3")]]);
         assert_eq!(out.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["s1", "v1", "s2", "s3", "v3"]);
+    }
+
+    #[test]
+    fn audio_quality_picks_expected_itags() {
+        assert_eq!(yt_itags(AudioQuality::Low, CodecPref::Auto, false)[0], 249);
+        assert_eq!(yt_itags(AudioQuality::Low, CodecPref::Aac, false)[0], 139);
+        assert_eq!(yt_itags(AudioQuality::Normal, CodecPref::Auto, false)[0], 140);
+        assert_eq!(yt_itags(AudioQuality::High, CodecPref::Auto, false)[0], 251);
+        assert_eq!(yt_itags(AudioQuality::High, CodecPref::Aac, false)[0], 140);
+        assert_eq!(yt_itags(AudioQuality::Lossless, CodecPref::Auto, true), &[140, 139]);
+    }
+
+    #[test]
+    fn song_cache_roundtrip_and_lru_eviction() {
+        let dir = std::env::temp_dir().join(format!("solace_song_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let meta = SongCacheMeta {
+            format_tag: "opus".into(),
+            hint: None,
+            mime: None,
+            duration_ms: 182_000,
+            loudness_db: Some(-1.5),
+            info: None,
+        };
+        let k1 = song_cache_key("abc123", AudioQuality::High, CodecPref::Auto);
+        let k2 = song_cache_key("def456", AudioQuality::High, CodecPref::Auto);
+        save_cached_song(&dir, &k1, &vec![1u8; 600], &meta, 1000);
+        assert!(load_cached_song(&dir, &k1).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        save_cached_song(&dir, &k2, &vec![2u8; 600], &meta, 1000);
+        // Combined 1200 > 1000 limit: oldest entry k1 must be evicted, k2 kept.
+        assert!(load_cached_song(&dir, &k1).is_none());
+        let loaded = load_cached_song(&dir, &k2).expect("k2 kept");
+        assert_eq!(loaded.duration_ms, 182_000);
+        assert_eq!(loaded.format, stream::Format::Opus);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ------------------------------------------------------------------ audio song cache (LRU)
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SongCacheMeta {
+    format_tag: String,
+    hint: Option<String>,
+    mime: Option<String>,
+    duration_ms: u64,
+    loudness_db: Option<f32>,
+    info: Option<hires::Info>,
+}
+
+impl SongCacheMeta {
+    fn from_shared(s: &Shared) -> Option<Self> {
+        let (tag, hint, mime) = s.format.cache_tag()?;
+        Some(Self {
+            format_tag: tag.to_owned(),
+            hint: hint.map(str::to_owned),
+            mime,
+            duration_ms: s.duration_ms,
+            loudness_db: s.loudness_db,
+            info: s.info.clone(),
+        })
+    }
+}
+
+fn song_cache_key(video_id: &str, quality: AudioQuality, codec: CodecPref) -> String {
+    let safe: String = video_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let id = if safe.is_empty() { "_" } else { &safe };
+    format!("{id}_{}_{}", quality.key(), codec.key())
+}
+
+fn load_cached_song(dir: &Path, key: &str) -> Option<Arc<Shared>> {
+    let bin = dir.join(format!("{key}.bin"));
+    let meta_path = dir.join(format!("{key}.meta.json"));
+    let meta: SongCacheMeta = serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
+    let format = stream::Format::from_cache_tag(&meta.format_tag, meta.hint.as_deref(), meta.mime)?;
+    let data = std::fs::read(&bin).ok()?;
+    if data.is_empty() {
+        return None;
+    }
+    let _ = std::fs::File::options().write(true).open(&bin).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    Some(Shared::from_bytes_with_format(data, meta.duration_ms, meta.loudness_db, format, meta.info))
+}
+
+fn save_cached_song(dir: &Path, key: &str, bytes: &[u8], meta: &SongCacheMeta, limit_bytes: u64) {
+    if bytes.is_empty() || std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let bin = dir.join(format!("{key}.bin"));
+    let meta_path = dir.join(format!("{key}.meta.json"));
+    let tmp = dir.join(format!("{key}.tmp"));
+    if std::fs::write(&tmp, bytes).is_ok()
+        && std::fs::rename(&tmp, &bin).is_ok()
+        && let Ok(meta_bytes) = serde_json::to_vec(meta)
+    {
+        let _ = std::fs::write(&meta_path, meta_bytes);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    trim_song_cache(dir, limit_bytes);
+}
+
+fn trim_song_cache(dir: &Path, limit_bytes: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total: u64 = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("bin") {
+            continue;
+        }
+        if let Ok(m) = e.metadata() {
+            let sz = m.len();
+            let mt = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+            total = total.saturating_add(sz);
+            entries.push((mt, sz, p));
+        }
+    }
+    if total <= limit_bytes {
+        return;
+    }
+    entries.sort_by_key(|(mt, _, _)| *mt);
+    for (_, sz, p) in entries {
+        if total <= limit_bytes {
+            break;
+        }
+        let _ = std::fs::remove_file(&p);
+        let meta_p = p.with_extension("meta.json");
+        let _ = std::fs::remove_file(&meta_p);
+        total = total.saturating_sub(sz);
     }
 }

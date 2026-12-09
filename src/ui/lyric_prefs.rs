@@ -19,6 +19,9 @@ pub struct Prefs {
     pub pins: HashMap<String, Provider>,
     /// Lyrics text size, as a multiple of the theme's own size.
     pub text_scale: f32,
+    /// Smart auto-selection: rank available sources by sync quality, duration coverage,
+    /// and cross-source text consensus (demotes wrong-song mismatches automatically).
+    pub smart_select: bool,
 }
 
 /// The range and step of the lyrics text size setting.
@@ -88,6 +91,7 @@ impl Prefs {
                 .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
                 .map(|m| m.into_iter().filter_map(|(k, v)| Provider::from_key(&v).map(|p| (k, p))).collect())
                 .unwrap_or_default(),
+            smart_select: get("lyric_smart_select").map_or(true, |v| v == "1"),
         }
     }
 
@@ -102,6 +106,7 @@ impl Prefs {
         storage.set_string("lyric_song_offsets", serde_json::to_string(&self.song_offsets).unwrap_or_default());
         let pins: HashMap<&String, &str> = self.pins.iter().map(|(k, p)| (k, p.key())).collect();
         storage.set_string("lyric_pins", serde_json::to_string(&pins).unwrap_or_default());
+        storage.set_string("lyric_smart_select", if self.smart_select { "1" } else { "0" }.into());
     }
 
     /// Sources that have lyrics for this song, in the listener's order (switched-off ones
@@ -110,16 +115,132 @@ impl Prefs {
         self.order.iter().filter(|(p, on)| *on && set.get(*p).is_some_and(usable)).map(|(p, _)| *p).collect()
     }
 
-    /// The source to show: the song's pick when it has lyrics, else the first in the
-    /// listener's order that does (`orderByPin`, then fall through on failure).
-    pub fn choose(&self, video_id: &str, set: &LyricsSet) -> Option<Provider> {
+    /// Best-scoring available lyrics source for this song based on sync richness, line
+    /// completeness, duration coverage, and cross-source text consensus.
+    pub fn recommended(&self, set: &LyricsSet, track_dur_ms: Option<u32>) -> Option<Provider> {
         let available = self.available(set);
-        self.pins.get(video_id).filter(|p| available.contains(p)).copied().or_else(|| available.first().copied())
+        if available.len() <= 1 {
+            return available.first().copied();
+        }
+        let candidates: Vec<(usize, Provider, &Lyrics, std::collections::HashSet<String>)> = available
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &p)| {
+                let l = set.get(p)?;
+                Some((idx, p, l, lyrics_tokens(l)))
+            })
+            .collect();
+
+        // Check whether at least two distinct upstream families agree closely on the song text.
+        let mut family_pair_agrees = false;
+        for i in 0..candidates.len() {
+            for j in (i + 1)..candidates.len() {
+                if candidates[i].1.family() != candidates[j].1.family()
+                    && token_jaccard(&candidates[i].3, &candidates[j].3) >= 0.38
+                {
+                    family_pair_agrees = true;
+                    break;
+                }
+            }
+            if family_pair_agrees {
+                break;
+            }
+        }
+
+        let total_n = candidates.len();
+        candidates
+            .iter()
+            .map(|(idx, p, l, toks)| {
+                let mut score: i32 = 0;
+                let sung: Vec<&Line> = l.lines.iter().filter(|x| !x.instrumental && !x.text.trim().is_empty()).collect();
+                // 1. Sync quality (word/syllable with real per-word timings > line > plain).
+                score += match l.sync {
+                    crate::lyrics::Sync::Word => {
+                        let timed_words = sung.iter().filter(|x| x.parts.iter().any(|pt| pt.dur > 0)).count();
+                        if timed_words * 2 >= sung.len().max(1) { 45 } else { 32 }
+                    }
+                    crate::lyrics::Sync::Line => 30,
+                    crate::lyrics::Sync::None => 10,
+                };
+                // 2. Completeness.
+                if sung.len() < 4 {
+                    score -= 35;
+                } else if sung.len() < 8 {
+                    score -= 15;
+                } else if sung.len() >= 12 {
+                    score += 10;
+                }
+                // 3. Duration coverage when song length is known and lyrics are timed.
+                if let Some(dur_ms) = track_dur_ms.filter(|&d| d >= 30_000)
+                    && l.sync != crate::lyrics::Sync::None
+                    && let Some(last) = sung.last()
+                {
+                    let last_ms = last.end().max(last.start).max(0) as f32;
+                    let dur_f = dur_ms as f32;
+                    let cov = last_ms / dur_f;
+                    if (0.55..=1.10).contains(&cov) {
+                        score += 25;
+                    } else if cov < 0.35 {
+                        score -= 30;
+                    } else if cov > 1.22 || last_ms > dur_f + 35_000.0 {
+                        score -= 55;
+                    }
+                }
+                // 4. Cross-source consensus across distinct upstream families (catches wrong-song hits).
+                if family_pair_agrees {
+                    let mut best_other = 0.0f32;
+                    for (_, op, _, otoks) in &candidates {
+                        if op.family() != p.family() {
+                            best_other = best_other.max(token_jaccard(toks, otoks));
+                        }
+                    }
+                    if best_other >= 0.42 {
+                        score += 35;
+                    } else if best_other >= 0.24 {
+                        score += 15;
+                    } else if best_other < 0.14 {
+                        score -= 80;
+                    }
+                }
+                // 5. Gentle tie-breaker respecting the listener's configured provider order.
+                score += (total_n.saturating_sub(*idx)) as i32;
+                (*p, score)
+            })
+            .max_by_key(|&(_, s)| s)
+            .map(|(p, _)| p)
     }
 
-    /// Pick a source for one song (`pinForPick`: the listener's own first choice needs no pin).
+    /// The source to show, considering song duration for smart recommendation when enabled.
+    pub fn choose_for(&self, video_id: &str, set: &LyricsSet, track_dur_ms: Option<u32>) -> Option<Provider> {
+        let available = self.available(set);
+        if let Some(&pinned) = self.pins.get(video_id).filter(|p| available.contains(p)) {
+            return Some(pinned);
+        }
+        if self.smart_select {
+            self.recommended(set, track_dur_ms)
+        } else {
+            available.first().copied()
+        }
+    }
+
+    /// The source to show: the song's pick when it has lyrics, else the smart recommendation
+    /// (or first in the listener's order when smart auto-select is off).
+    pub fn choose(&self, video_id: &str, set: &LyricsSet) -> Option<Provider> {
+        self.choose_for(video_id, set, None)
+    }
+
+    /// Pick a source for one song (`pinForPick`: picking the default choice clears any pin).
     pub fn pick(&mut self, video_id: &str, set: &LyricsSet, p: Provider) {
-        if self.available(set).first() == Some(&p) {
+        self.pick_for(video_id, set, None, p);
+    }
+
+    pub fn pick_for(&mut self, video_id: &str, set: &LyricsSet, track_dur_ms: Option<u32>, p: Provider) {
+        let auto = if self.smart_select {
+            self.recommended(set, track_dur_ms)
+        } else {
+            self.available(set).first().copied()
+        };
+        if auto == Some(p) {
             self.pins.remove(video_id);
         } else {
             self.pins.insert(video_id.to_owned(), p);
@@ -150,6 +271,44 @@ impl Prefs {
 /// Lyrics worth showing: some line is sung (the extension's `hideInstrumentalOnly`).
 pub fn usable(l: &Lyrics) -> bool {
     l.lines.iter().any(|x| !x.instrumental && !x.text.trim().is_empty())
+}
+
+/// Extract normalized words (plus individual CJK characters) for cross-source text consensus.
+fn lyrics_tokens(l: &Lyrics) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    for line in &l.lines {
+        if line.instrumental {
+            continue;
+        }
+        let mut word = String::new();
+        for c in line.text.chars() {
+            if c.is_ascii_alphanumeric() {
+                word.push(c.to_ascii_lowercase());
+            } else {
+                if word.len() >= 3 {
+                    set.insert(std::mem::take(&mut word));
+                } else {
+                    word.clear();
+                }
+                if !c.is_whitespace() && c.is_alphabetic() && !c.is_ascii() {
+                    set.insert(c.to_lowercase().to_string());
+                }
+            }
+        }
+        if word.len() >= 3 {
+            set.insert(word);
+        }
+    }
+    set
+}
+
+fn token_jaccard(a: &std::collections::HashSet<String>, b: &std::collections::HashSet<String>) -> f32 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f32;
+    let union = a.union(b).count() as f32;
+    inter / union
 }
 
 /// `findBestLanguageMatch`: a translation shipped with the lyrics in the listener's language.
@@ -268,5 +427,64 @@ mod tests {
         assert!(b >= a && d >= b);
         // A seek snaps.
         assert_eq!(c.tick(50.0, true, 100.05), 50.0);
+    }
+
+    #[test]
+    fn smart_recommendation_demotes_wrong_song_outlier_and_picks_unison() {
+        use crate::lyrics::{Part, Sync};
+        let make = |p: Provider, sync: Sync, texts: &[&str], last_ms: i32| {
+            let step = (last_ms / texts.len().max(1) as i32).max(1000);
+            let lines = texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Line {
+                    start: i as i32 * step,
+                    dur: step - 100,
+                    text: (*t).to_owned(),
+                    parts: if sync == Sync::Word {
+                        vec![Part { start: i as i32 * step, dur: step - 100, text: (*t).to_owned(), bg: false }]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                })
+                .collect();
+            Lyrics { lines, sync, provider: p, language: None, songwriters: vec![] }
+        };
+        let real = &[
+            "There was something in the air",
+            "I knew that in that moment",
+            "I would burn the world to keep you warm",
+            "But my life won't let me stay",
+            "At least we still have soul",
+            "And only God could separate us",
+            "In the morning we turned to strangers",
+            "I'm posted in Hong Kong",
+            "Still remember when we met",
+            "We barely knew each other",
+            "Now you're sleeping in my bed",
+            "I'm waiting in Hong Kong",
+        ];
+        let wrong = &[
+            "Completely unrelated lyrics from another song",
+            "Driving down the neon highway tonight",
+            "Shadows falling across the empty desert road",
+            "Nobody remembers yesterday anymore",
+            "Chasing static across midnight radio",
+            "Broken glass under silver moonlight",
+            "Walking alone through quiet rain",
+            "Until tomorrow brings another sky",
+        ];
+        let s = LyricsSet {
+            sources: vec![
+                make(Provider::BLyricsRich, Sync::Word, wrong, 310_000),
+                make(Provider::UnisonRich, Sync::Word, real, 175_000),
+                make(Provider::LrclibDirectSynced, Sync::Line, real, 175_000),
+            ],
+        };
+        let p = Prefs::load(&|_| None);
+        // Better Lyrics is first in static order, but it's an outlier + way past 182s song duration.
+        assert_eq!(p.recommended(&s, Some(182_000)), Some(Provider::UnisonRich));
+        assert_eq!(p.choose_for("hongkong", &s, Some(182_000)), Some(Provider::UnisonRich));
     }
 }

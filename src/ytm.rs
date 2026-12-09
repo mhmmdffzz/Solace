@@ -1563,6 +1563,22 @@ fn browse_id(run: &Value) -> Option<String> {
     run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().map(str::to_owned)
 }
 
+/// Fetch YouTube Music's own plain lyrics tab (`MPLYt_...`) as a last-resort fallback.
+pub async fn song_lyrics(api: &Api, video_id: &str) -> Option<String> {
+    let next = api.call("next", json!({ "videoId": video_id }), false).await.ok()?;
+    let tabs = arr(&next["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"]);
+    let lyrics_id = tabs.iter().find_map(|t| {
+        let id = t["tabRenderer"]["endpoint"]["browseEndpoint"]["browseId"].as_str()?;
+        id.starts_with("MPLYt").then(|| id.to_owned())
+    })?;
+    let page = api.call("browse", json!({ "browseId": lyrics_id }), false).await.ok()?;
+    let contents = arr(&page["contents"]["sectionListRenderer"]["contents"]);
+    contents
+        .iter()
+        .find_map(|s| text(&s["musicDescriptionShelfRenderer"]["description"]))
+        .filter(|s| !s.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

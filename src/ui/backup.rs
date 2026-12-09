@@ -29,6 +29,18 @@ pub struct SettingsBackup {
     pub normalize: bool,
     pub log_volume: bool,
     pub high_quality: bool,
+    pub audio_quality: String,
+    pub codec_pref: String,
+    pub song_cache_mb: u32,
+    pub lyric_smart_select: bool,
+    pub mini_glass: String,
+    pub mini_opacity: f32,
+    pub mini_solid_hover: bool,
+    pub mini_lyric_scale: f32,
+    pub mini_lyric_height: f32,
+    pub mini_lyric_lines: u8,
+    pub mini_lyric_pos: String,
+    pub mini_lyric_align: String,
     pub play_songs: bool,
     pub pause_on_disconnect: bool,
     pub crossfade: bool,
@@ -68,6 +80,18 @@ impl Default for SettingsBackup {
             normalize: true,
             log_volume: true,
             high_quality: true,
+            audio_quality: "high".to_owned(),
+            codec_pref: "auto".to_owned(),
+            song_cache_mb: 0,
+            lyric_smart_select: true,
+            mini_glass: "off".to_owned(),
+            mini_opacity: 0.78,
+            mini_solid_hover: true,
+            mini_lyric_scale: 1.0,
+            mini_lyric_height: 112.0,
+            mini_lyric_lines: 1,
+            mini_lyric_pos: "top".to_owned(),
+            mini_lyric_align: "center".to_owned(),
             play_songs: true,
             pause_on_disconnect: true,
             crossfade: false,
@@ -114,6 +138,18 @@ impl App {
             normalize: self.normalize,
             log_volume: self.log_volume,
             high_quality: self.high_quality,
+            audio_quality: self.audio_quality.key().to_owned(),
+            codec_pref: self.codec_pref.key().to_owned(),
+            song_cache_mb: self.song_cache_mb,
+            lyric_smart_select: self.lyric_prefs.smart_select,
+            mini_glass: self.mini.glass.key().to_owned(),
+            mini_opacity: self.mini.opacity,
+            mini_solid_hover: self.mini.solid_on_hover,
+            mini_lyric_scale: self.mini.lyric_scale,
+            mini_lyric_height: self.mini.lyric_height,
+            mini_lyric_lines: self.mini.lyric_lines,
+            mini_lyric_pos: self.mini.lyric_pos.key().to_owned(),
+            mini_lyric_align: self.mini.lyric_align.key().to_owned(),
             play_songs: self.play_songs,
             pause_on_disconnect: self.pause_on_disconnect,
             crossfade: self.crossfade,
@@ -175,7 +211,21 @@ impl App {
         self.log_volume = b.log_volume;
         self.audio.set_log_volume(self.log_volume);
         self.high_quality = b.high_quality;
-        self.backend.set_high_quality(self.high_quality);
+        self.audio_quality = crate::backend::AudioQuality::from_key(&b.audio_quality);
+        self.codec_pref = crate::backend::CodecPref::from_key(&b.codec_pref);
+        self.song_cache_mb = b.song_cache_mb;
+        self.backend.set_audio_quality(self.audio_quality);
+        self.backend.set_codec_pref(self.codec_pref);
+        self.backend.set_song_cache_mb(self.song_cache_mb);
+        self.lyric_prefs.smart_select = b.lyric_smart_select;
+        self.mini.glass = super::mini::MiniGlass::from_key(&b.mini_glass);
+        self.mini.opacity = b.mini_opacity.clamp(super::mini::OPACITY_MIN, super::mini::OPACITY_MAX);
+        self.mini.solid_on_hover = b.mini_solid_hover;
+        self.mini.lyric_scale = b.mini_lyric_scale.clamp(super::mini::LYR_SCALE_MIN, super::mini::LYR_SCALE_MAX);
+        self.mini.lyric_height = b.mini_lyric_height.clamp(super::mini::LYR_MIN_H, super::mini::LYR_MAX_H);
+        self.mini.lyric_lines = b.mini_lyric_lines.clamp(1, 3);
+        self.mini.lyric_pos = super::mini::MiniLyricPos::from_key(&b.mini_lyric_pos);
+        self.mini.lyric_align = super::mini::MiniLyricAlign::from_key(&b.mini_lyric_align);
         self.play_songs = b.play_songs;
         self.pause_on_disconnect = b.pause_on_disconnect;
         self.audio.set_pause_on_disconnect(self.pause_on_disconnect);

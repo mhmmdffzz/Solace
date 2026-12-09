@@ -58,6 +58,36 @@ impl Format {
     pub fn from_opus(opus: bool) -> Self {
         if opus { Self::Opus } else { Self::Aac }
     }
+
+    pub fn cache_tag(&self) -> Option<(&'static str, Option<&str>, Option<String>)> {
+        match self {
+            Self::Aac => Some(("aac", None, None)),
+            Self::Opus => Some(("opus", None, None)),
+            Self::File { hint, mime } => Some(("file", Some(*hint), mime.clone())),
+            Self::Pcm { .. } => None,
+        }
+    }
+
+    pub fn from_cache_tag(tag: &str, hint: Option<&str>, mime: Option<String>) -> Option<Self> {
+        match tag {
+            "aac" => Some(Self::Aac),
+            "opus" => Some(Self::Opus),
+            "file" => {
+                let h: &'static str = match hint.unwrap_or("") {
+                    "flac" => "flac",
+                    "m4a" => "m4a",
+                    "mp4" => "mp4",
+                    "wav" => "wav",
+                    "mp3" => "mp3",
+                    "ogg" => "ogg",
+                    "aiff" => "aiff",
+                    _ => "flac",
+                };
+                Some(Self::File { hint: h, mime })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// How a source takes byte ranges: YouTube's URLs carry them in the query string,
