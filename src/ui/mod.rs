@@ -802,8 +802,9 @@ pub struct App {
     startup_enabled: bool,
     startup_minimized: bool,
     start_minimized_pending: bool,
-    /// Cached artwork/motion cache size (bytes) and settings backup worker slot.
+    /// Cached artwork/motion cache size (bytes), audio song cache usage, and settings backup worker slot.
     cache_bytes: Arc<std::sync::Mutex<Option<u64>>>,
+    audio_cache_usage: Arc<std::sync::Mutex<Option<backup::AudioCacheUsage>>>,
     cache_checked: bool,
     backup_result: Arc<std::sync::Mutex<Option<backup::BackupResult>>>,
     /// Preset whose chrome (glass, corner radius) is installed in the egui style.
@@ -1216,6 +1217,7 @@ impl App {
             startup_minimized: crate::startup::read_state().1,
             start_minimized_pending: crate::startup::launched_minimized(),
             cache_bytes: Default::default(),
+            audio_cache_usage: Default::default(),
             cache_checked: false,
             backup_result: Default::default(),
             chrome_applied: None,
@@ -1390,6 +1392,9 @@ impl App {
         self.page_changed = -1.0; // stamped with the frame time on the next pass
         // Any section opened inside Settings is left behind with the page.
         self.jam_open = false;
+        if matches!(self.page, Page::Settings) {
+            self.cache_checked = false;
+        }
         // The search box holds the query of the search page you're on, and is empty elsewhere.
         self.search_synced = match &self.page {
             Page::Search(q) => q.clone(),

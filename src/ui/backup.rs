@@ -358,11 +358,53 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Spawn a lightweight background check for total cache size so Settings never blocks the UI thread.
-pub fn refresh_cache_size(data_dir: std::path::PathBuf, slot: Arc<Mutex<Option<u64>>>, ctx: egui::Context) {
+/// Current disk usage of the automatic LRU audio song cache (`song-cache/audio`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioCacheUsage {
+    pub bytes: u64,
+    pub songs: usize,
+}
+
+pub fn audio_cache_usage(data_dir: &Path) -> AudioCacheUsage {
+    let dir = data_dir.join("song-cache").join("audio");
+    let Ok(rd) = std::fs::read_dir(&dir) else { return AudioCacheUsage::default() };
+    let mut out = AudioCacheUsage::default();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if let Ok(m) = entry.metadata()
+            && m.is_file()
+        {
+            out.bytes = out.bytes.saturating_add(m.len());
+            if p.extension().and_then(|e| e.to_str()) == Some("bin") {
+                out.songs += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Delete only cached audio song streams (`song-cache/audio`), keeping artwork/lyrics/metadata intact.
+pub fn clear_audio_cache(data_dir: &Path) -> u64 {
+    let dir = data_dir.join("song-cache").join("audio");
+    let before = dir_size(&dir);
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    before
+}
+
+/// Spawn a lightweight background check for total and audio cache size so Settings never blocks the UI thread.
+pub fn refresh_cache_size(
+    data_dir: std::path::PathBuf,
+    slot: Arc<Mutex<Option<u64>>>,
+    audio_slot: Arc<Mutex<Option<AudioCacheUsage>>>,
+    ctx: egui::Context,
+) {
     std::thread::spawn(move || {
         let total = cache_size(&data_dir);
+        let audio = audio_cache_usage(&data_dir);
         *slot.lock().unwrap() = Some(total);
+        *audio_slot.lock().unwrap() = Some(audio);
         ctx.request_repaint();
     });
 }

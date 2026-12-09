@@ -2351,6 +2351,7 @@ mod explore_tests {
         let loaded = load_cached_song(&dir, &k2).expect("k2 kept");
         assert_eq!(loaded.duration_ms, 182_000);
         assert_eq!(loaded.format, stream::Format::Opus);
+        assert!(loaded.cached.load(Ordering::Relaxed));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2413,7 +2414,9 @@ fn load_cached_song(dir: &Path, key: &str) -> Option<Arc<Shared>> {
         return None;
     }
     let _ = std::fs::File::options().write(true).open(&bin).and_then(|f| f.set_modified(std::time::SystemTime::now()));
-    Some(Shared::from_bytes_with_format(data, meta.duration_ms, meta.loudness_db, format, meta.info))
+    let shared = Shared::from_bytes_with_format(data, meta.duration_ms, meta.loudness_db, format, meta.info);
+    shared.cached.store(true, Ordering::Relaxed);
+    Some(shared)
 }
 
 fn save_cached_song(dir: &Path, key: &str, bytes: &[u8], meta: &SongCacheMeta, limit_bytes: u64) {

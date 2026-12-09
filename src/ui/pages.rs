@@ -2324,7 +2324,12 @@ fn live_sources(app: &App) -> String {
 fn settings_downloads(app: &mut App, ui: &mut Ui) {
     if !app.cache_checked {
         app.cache_checked = true;
-        super::backup::refresh_cache_size(app.backend.data_dir().to_path_buf(), app.cache_bytes.clone(), ui.ctx().clone());
+        super::backup::refresh_cache_size(
+            app.backend.data_dir().to_path_buf(),
+            app.cache_bytes.clone(),
+            app.audio_cache_usage.clone(),
+            ui.ctx().clone(),
+        );
     }
     let cached = *app.cache_bytes.lock().unwrap();
     let song_cache = crate::backend::song_cache_label(app.song_cache_mb);
@@ -2370,6 +2375,7 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                 app.backend.clear_caches();
                 ui.ctx().forget_all_images();
                 *app.cache_bytes.lock().unwrap() = Some(0);
+                *app.audio_cache_usage.lock().unwrap() = Some(Default::default());
                 app.toast(format!("Cleared {} of cache", super::backup::format_bytes(freed)));
             }
         });
@@ -2407,8 +2413,13 @@ fn song_cache_limit_row(app: &mut App, ui: &mut Ui) {
     ui.painter().circle_filled(pos2(c.x - 4.0, c.y + 3.8), 1.0, accent);
     ui.painter().circle_filled(pos2(c.x - 0.8, c.y + 3.8), 1.0, accent);
 
+    let usage = *app.audio_cache_usage.lock().unwrap();
+    let has_audio_cache = usage.is_some_and(|u| u.bytes > 0 || u.songs > 0);
+    let mut clear_audio_clicked = false;
+    let right_reserve = if has_audio_cache { 118.0 } else { 0.0 };
+
     let text_x = icon_rect.right() + 14.0;
-    let text_w = (hdr.right() - text_x).max(120.0);
+    let text_w = (hdr.right() - text_x - right_reserve).max(120.0);
     let cur_label = crate::backend::song_cache_label(app.song_cache_mb);
     let sub = if app.song_cache_mb == 0 {
         "Off · Songs stream without disk caching".to_owned()
@@ -2422,6 +2433,12 @@ fn song_cache_limit_row(app: &mut App, ui: &mut Ui) {
     let title_h = title_g.size().y;
     ui.painter().galley(pos2(text_x, text_top), title_g, theme::text());
     ui.painter().galley(pos2(text_x, text_top + title_h + 3.0), sub_g, theme::text_dim());
+
+    if has_audio_cache {
+        let ctl = Rect::from_min_max(pos2(hdr.right() - right_reserve, hdr.top()), hdr.max);
+        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        clear_audio_clicked = pill(&mut cui, "Clear audio", Some(icon::TRASH_2), false).clicked();
+    }
 
     ui.add_space(10.0);
 
@@ -2483,13 +2500,31 @@ fn song_cache_limit_row(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(4.0);
 
-    // Value caption directly below the left edge of the slider.
+    // Value caption directly below the left edge of the slider, with live audio cache usage on the right.
     let (cap, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
     let val_label = crate::backend::song_cache_label(app.song_cache_mb);
     ui.painter().text(pos2(cap.left() + 2.0, cap.center().y), Align2::LEFT_CENTER, &val_label, theme::regular(12.5), theme::text_dim());
+    if let Some(u) = usage {
+        let usage_text = if u.songs > 0 {
+            format!("{} used · {} {}", super::backup::format_bytes(u.bytes), u.songs, if u.songs == 1 { "song" } else { "songs" })
+        } else if app.song_cache_mb > 0 {
+            "0 KB used · 0 songs".to_owned()
+        } else {
+            String::new()
+        };
+        if !usage_text.is_empty() {
+            ui.painter().text(pos2(cap.right() - 2.0, cap.center().y), Align2::RIGHT_CENTER, &usage_text, theme::regular(12.0), theme::text_dim());
+        }
+    }
 
     ui.add_space(10.0);
 
+    if clear_audio_clicked {
+        let freed = super::backup::clear_audio_cache(app.backend.data_dir());
+        *app.audio_cache_usage.lock().unwrap() = Some(Default::default());
+        app.cache_checked = false;
+        app.toast(format!("Cleared {} of audio cache", super::backup::format_bytes(freed)));
+    }
     if committed {
         app.backend.set_song_cache_mb(app.song_cache_mb);
         app.cache_checked = false;

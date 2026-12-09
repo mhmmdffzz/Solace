@@ -146,6 +146,8 @@ pub struct Shared {
     pub format: Format,
     /// What the player can say about this stream, when its source reported it (addons).
     pub info: Option<crate::hires::Info>,
+    /// True when served instantaneously from the local LRU audio song cache.
+    pub cached: std::sync::atomic::AtomicBool,
     /// Flips to true once the download task has stopped (complete, failed or cancelled).
     done: tokio::sync::watch::Sender<bool>,
     /// Flips to true as soon as the initial head blocks are ready (or the download stops),
@@ -182,6 +184,7 @@ impl Shared {
             tempo: Arc::new(std::sync::OnceLock::new()),
             format,
             info,
+            cached: std::sync::atomic::AtomicBool::new(false),
             done: tokio::sync::watch::Sender::new(n == 0),
             head_done: tokio::sync::watch::Sender::new(n == 0),
             changed: tokio::sync::Notify::new(),
@@ -664,6 +667,7 @@ pub struct Stats {
     pub sample_rate: u32,
     pub channels: u16,
     pub bitrate_kbps: Option<u32>,
+    pub cached: bool,
 }
 
 impl Stats {
@@ -671,10 +675,11 @@ impl Stats {
     pub fn of(shared: &Shared, decoder: &TrackDecoder) -> Self {
         let rate = rodio::Source::sample_rate(decoder).get();
         let channels = rodio::Source::channels(decoder).get();
-        Self::from_parts(&shared.format, shared.info.as_ref(), shared.total, shared.duration_ms, rate, channels)
+        let cached = shared.cached.load(std::sync::atomic::Ordering::Relaxed);
+        Self::from_parts(&shared.format, shared.info.as_ref(), shared.total, shared.duration_ms, rate, channels, cached)
     }
 
-    fn from_parts(format: &Format, info: Option<&crate::hires::Info>, size: u64, duration_ms: u64, sample_rate: u32, channels: u16) -> Self {
+    fn from_parts(format: &Format, info: Option<&crate::hires::Info>, size: u64, duration_ms: u64, sample_rate: u32, channels: u16, cached: bool) -> Self {
         let codec = match info.map(|i| i.codec.trim()).filter(|c| !c.is_empty()) {
             Some(c) => codec_label(c),
             None => match format {
@@ -690,7 +695,7 @@ impl Stats {
             Some(bits) if info.is_some_and(|i| i.lossless()) => Some(sample_rate * bits * channels as u32 / 1000),
             _ => info.and_then(|i| i.bitrate_kbps).or(measured),
         };
-        Self { codec, bit_depth, sample_rate, channels, bitrate_kbps: bitrate_kbps.filter(|k| *k > 0) }
+        Self { codec, bit_depth, sample_rate, channels, bitrate_kbps: bitrate_kbps.filter(|k| *k > 0), cached }
     }
 }
 

@@ -1644,6 +1644,9 @@ fn stats_line(s: &crate::stream::Stats) -> String {
         parts.push(format!("{} kbps", thousands(kbps)));
     }
     parts.push(channels_text(s.channels));
+    if s.cached {
+        parts.push("Cached".to_owned());
+    }
     parts.join(" · ")
 }
 
