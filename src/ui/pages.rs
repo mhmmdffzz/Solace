@@ -2577,7 +2577,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
     } else {
         format!("{preset_name} · {} · {accent_label}", app.np_stage.short_label())
     };
-    let keywords = "appearance theme solace glass midnight apple music stage now playing recover burn vinyl spinning record hero modern player youtube tv eblp even better lyrics plus focus opacity karaoke accent color pure white animated background pulse music beat synced artwork lastwave cover motion mini player transparency frosted glass acrylic solid hover mini lyrics lines position alignment height font hidden playlists stats for nerds artist pages signature service";
+    let keywords = "appearance theme solace glass midnight apple music stage now playing recover burn vinyl spinning record hero modern player youtube tv eblp even better lyrics plus focus opacity karaoke accent color pure white animated background pulse music mini player transparency frosted glass acrylic solid hover mini lyrics lines position alignment height animated artwork font hidden playlists stats for nerds artist pages signature service";
     settings_collapsible(ui, "appearance", "Appearance", &summary, keywords, |ui| {
     settings_card(ui, |ui| {
         let current_preset = crate::preset::get(&app.theme_id);
@@ -2674,10 +2674,6 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, "Pulse with the music", Some("The background swells with the beat."), |ui| {
             toggle(ui, &mut app.reactive_bg, "Pulse with the music");
-        });
-        divider(ui);
-        setting_row(ui, "Beat-synced artwork", Some("Now Playing album art pulses and drifts gently with the bass & rhythm (LastWave-style). Off in Low-spec mode."), |ui| {
-            toggle(ui, &mut app.beat_cover, "Beat-synced artwork");
         });
         divider(ui);
         let cur_glass = app.mini.glass;

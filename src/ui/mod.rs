@@ -812,8 +812,6 @@ pub struct App {
     appearance: theme::Appearance,
     anim_bg: bool,
     reactive_bg: bool,
-    /// Gentle beat/bass pulse + floating drift on Now Playing album artwork.
-    beat_cover: bool,
     /// Apple's moving album art. Off unless asked for: a sleeve needs a decoder, a
     /// frame and a texture each, and they add up while the music plays.
     animated_artwork: bool,
@@ -870,9 +868,6 @@ pub struct App {
     lyric_clock: lyric_prefs::Clock,
     /// Rotation of a "record" cover (radians); advances only while playing.
     record_angle: f64,
-    /// Smoothed beat pulse & slow drift phase for LastWave-style Now Playing cover motion.
-    cover_beat: f32,
-    cover_phase: f64,
 
     // account / misc
     logged_in: bool,
@@ -1228,7 +1223,6 @@ impl App {
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
             anim_bg: get("anim_bg").is_none_or(|v| v == "1"),
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
-            beat_cover: get("beat_cover").is_none_or(|v| v == "1"),
             animated_artwork: get("animated_artwork").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
@@ -1262,8 +1256,6 @@ impl App {
             lyric_view: Default::default(),
             lyric_clock: Default::default(),
             record_angle: 0.0,
-            cover_beat: 0.0,
-            cover_phase: 0.0,
             logged_in,
             signing_in: Default::default(),
             transfer: transfer_handle,
@@ -2267,7 +2259,6 @@ impl eframe::App for App {
         }
         storage.set_string("anim_bg", b(self.anim_bg));
         storage.set_string("reactive_bg", b(self.reactive_bg));
-        storage.set_string("beat_cover", b(self.beat_cover));
         storage.set_string("animated_artwork", b(self.animated_artwork));
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));

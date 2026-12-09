@@ -20,7 +20,6 @@ pub struct SettingsBackup {
     pub appearance: String,
     pub anim_bg: bool,
     pub reactive_bg: bool,
-    pub beat_cover: bool,
     pub animated_artwork: bool,
     pub show_nerd_stats: bool,
     pub font: String,
@@ -71,7 +70,6 @@ impl Default for SettingsBackup {
             appearance: "system".to_owned(),
             anim_bg: true,
             reactive_bg: true,
-            beat_cover: true,
             animated_artwork: false,
             show_nerd_stats: false,
             font: String::new(),
@@ -129,7 +127,6 @@ impl App {
             appearance: self.appearance.key().to_owned(),
             anim_bg: self.anim_bg,
             reactive_bg: self.reactive_bg,
-            beat_cover: self.beat_cover,
             animated_artwork: self.animated_artwork,
             show_nerd_stats: self.show_nerd_stats,
             font: theme::font_choice(),
@@ -197,7 +194,6 @@ impl App {
         self.appearance = theme::Appearance::from_key(&b.appearance);
         self.anim_bg = b.anim_bg;
         self.reactive_bg = b.reactive_bg;
-        self.beat_cover = b.beat_cover;
         self.animated_artwork = b.animated_artwork;
         if !self.animated_artwork {
             self.deload_motion();

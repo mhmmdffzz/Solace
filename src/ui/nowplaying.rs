@@ -443,45 +443,9 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         app.seek_drag = None;
     }
 
-    // LastWave-style beat-synced cover pulse & gentle floating drift (disabled in Low-spec mode).
     let playing = app.playing();
-    let beat_on = !app.low_spec && app.beat_cover;
-    let play_k = if beat_on { theme::anim_bool(ui.ctx(), "np-cover-play", playing, 0.35) } else { 1.0 };
-    let dt = ui.input(|i| i.stable_dt).min(0.05);
-    let target_beat = if beat_on && playing && !vinyl_scrubbing {
-        (status.bass_level() * 0.78 + status.level() * 0.22).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let smooth_k = if target_beat > app.cover_beat {
-        1.0 - (-dt * 18.0).exp()
-    } else {
-        1.0 - (-dt * 6.5).exp()
-    };
-    app.cover_beat += (target_beat - app.cover_beat) * smooth_k;
-    if beat_on && playing && !vinyl_scrubbing {
-        app.cover_phase = (app.cover_phase + dt as f64 * (0.9 + app.cover_beat as f64 * 1.4)) % (std::f64::consts::TAU * 100.0);
-        ui.ctx().request_repaint();
-    } else if beat_on && app.cover_beat > 0.002 {
-        ui.ctx().request_repaint();
-    }
-    let (art_draw, uv_zoom) = if beat_on && !round {
-        let scale = (0.94 + 0.06 * play_k) * (1.0 + app.cover_beat * 0.036 * play_k);
-        let float_off = vec2(
-            (app.cover_phase * 0.7).sin() as f32 * 2.0 * play_k,
-            (app.cover_phase * 1.1).cos() as f32 * 3.5 * play_k,
-        );
-        (
-            Rect::from_center_size(art.center() + float_off, Vec2::splat(side * scale)),
-            1.0 + (0.03 + app.cover_beat * 0.045) * play_k,
-        )
-    } else if beat_on && round && !vinyl_scrubbing {
-        let scale = 1.0 + app.cover_beat * 0.022 * play_k;
-        (Rect::from_center_size(art.center(), Vec2::splat(side * scale)), 1.0)
-    } else {
-        (art, 1.0)
-    };
-    let draw_side = art_draw.width();
+    let art_draw = art;
+    let draw_side = side;
     let radius = if round { draw_side / 2.0 } else { cs.radius.clamp(0.0, draw_side / 2.0) };
     let cr = egui::CornerRadius::same(radius.min(255.0) as u8);
     if cs.glow > 0.0 {
@@ -528,7 +492,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             }
         }
     } else {
-        widgets::paint_cover_xfade_px(ui, egui::Id::unique("np-art"), art_draw, &track.thumbs, radius, uv_zoom, px);
+        widgets::paint_cover_xfade_px(ui, egui::Id::unique("np-art"), art_draw, &track.thumbs, radius, 1.0, px);
         // Apple's motion sleeve, over the still until its first frame arrives.
         if let Some(album) = track.album.as_ref().map(|a| a.name.clone()).filter(|a| !a.is_empty()) {
             let artist = track.artists.first().map(|a| a.name.clone()).unwrap_or_else(|| track.artist_line());
