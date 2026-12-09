@@ -214,7 +214,7 @@ mod imp {
                     let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
                     let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
                     let corner = DWMWCP_ROUND;
-                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const _).cast(), size_of_val(&corner) as u32);
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, std::ptr::from_ref(&corner).cast(), size_of_val(&corner) as u32);
                     // Clear any GDI window region so DWM's hardware rounded acrylic & drop shadow show cleanly.
                     let _ = SetWindowRgn(hwnd, None, true);
                     *ROUNDED.lock().unwrap() = None;
@@ -228,7 +228,7 @@ mod imp {
                     let backdrop = DWMSBT_NONE;
                     let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&backdrop as *const i32).cast(), size_of::<i32>() as u32);
                     let corner = DWMWCP_DEFAULT;
-                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const _).cast(), size_of_val(&corner) as u32);
+                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, std::ptr::from_ref(&corner).cast(), size_of_val(&corner) as u32);
                     // Restore `titlebar::frame::init`'s 1px bottom margin for the full window drop shadow.
                     let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
                     let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
