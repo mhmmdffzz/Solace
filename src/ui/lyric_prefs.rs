@@ -130,7 +130,8 @@ impl Prefs {
             sung_len: usize,
             timed_words: usize,
             first_ms: Option<i32>,
-            last_ms: Option<i32>,
+            last_start_ms: Option<i32>,
+            last_end_ms: Option<i32>,
         }
         let candidates: Vec<Cand<'_>> = available
             .iter()
@@ -140,7 +141,8 @@ impl Prefs {
                 let sung: Vec<&Line> = l.lines.iter().filter(|x| !x.instrumental && !x.text.trim().is_empty()).collect();
                 let timed = l.sync != crate::lyrics::Sync::None;
                 let first_ms = timed.then(|| sung.first().map(|x| x.start)).flatten();
-                let last_ms = timed.then(|| sung.last().map(|x| x.end().max(x.start))).flatten();
+                let last_start_ms = timed.then(|| sung.last().map(|x| x.start)).flatten();
+                let last_end_ms = timed.then(|| sung.last().map(|x| x.end().max(x.start))).flatten();
                 let timed_words = sung.iter().filter(|x| x.parts.iter().any(|pt| pt.dur > 0)).count();
                 Some(Cand {
                     idx,
@@ -150,7 +152,8 @@ impl Prefs {
                     sung_len: sung.len(),
                     timed_words,
                     first_ms,
-                    last_ms,
+                    last_start_ms,
+                    last_end_ms,
                 })
             })
             .collect();
@@ -195,7 +198,7 @@ impl Prefs {
                 }
                 // 3. Duration coverage when song length is known and lyrics are timed.
                 if let Some(dur_ms) = track_dur_ms.filter(|&d| d >= 30_000)
-                    && let Some(last) = c.last_ms
+                    && let Some(last) = c.last_end_ms
                 {
                     let last_ms = last.max(0) as f32;
                     let dur_f = dur_ms as f32;
@@ -219,12 +222,13 @@ impl Prefs {
                     }
                 }
                 // 5. Cross-source timing consensus across >= 3 agreeing timed families:
-                // catches a source whose timestamps are shifted/out-of-sync even with matching text.
-                if let (Some(f0), Some(l0)) = (c.first_ms, c.last_ms) {
+                // compares vocal line START times (first_ms & last_start_ms) rather than last_end_ms,
+                // because line-synced LRC files pad the final line's end to the full track duration.
+                if let (Some(f0), Some(l0)) = (c.first_ms, c.last_start_ms) {
                     let mut by_fam: std::collections::HashMap<&'static str, (i32, i32)> = std::collections::HashMap::new();
                     by_fam.insert(c.p.family(), (f0, l0));
                     for o in &candidates {
-                        if let (Some(of), Some(ol)) = (o.first_ms, o.last_ms)
+                        if let (Some(of), Some(ol)) = (o.first_ms, o.last_start_ms)
                             && token_jaccard(&c.toks, &o.toks) >= 0.30
                         {
                             by_fam.entry(o.p.family()).or_insert((of, ol));
@@ -587,19 +591,28 @@ mod tests {
             "I'm drowning in the night",
         ];
         // Reproduces real-world Hong Kong case: Better Lyrics + its LRCLib proxy both returned
-        // Blinding Lights (~190s), while 4 independent families agree on Hong Kong (~188s).
+        // Blinding Lights (~190s), while 4 independent families agree on Hong Kong (~188s),
+        // AND line-synced LRC files pad their final line's end to the full 217s track length!
+        let mut lrc_direct = make(Provider::LrclibDirectSynced, Sync::Line, real, 15_560, 188_350);
+        if let Some(last) = lrc_direct.lines.last_mut() {
+            last.dur = 217_000 - last.start;
+        }
+        let mut legato = make(Provider::LegatoSynced, Sync::Line, real, 15_950, 188_240);
+        if let Some(last) = legato.lines.last_mut() {
+            last.dur = 217_000 - last.start;
+        }
         let s = LyricsSet {
             sources: vec![
                 make(Provider::BLyricsRich, Sync::Word, wrong, 27_395, 190_387),
                 make(Provider::LrclibSynced, Sync::Line, wrong, 13_560, 190_300),
                 make(Provider::UnisonRich, Sync::Word, real, 15_650, 188_364),
                 make(Provider::PortatoRich, Sync::Word, real, 15_958, 188_240),
-                make(Provider::LrclibDirectSynced, Sync::Line, real, 15_560, 188_350),
-                make(Provider::LegatoSynced, Sync::Line, real, 15_950, 188_240),
+                lrc_direct,
+                legato,
             ],
         };
         let p = Prefs::load(&|_| None);
-        assert_eq!(p.recommended(&s, Some(192_000)), Some(Provider::UnisonRich));
+        assert_eq!(p.recommended(&s, Some(217_000)), Some(Provider::UnisonRich));
     }
 
     #[test]
