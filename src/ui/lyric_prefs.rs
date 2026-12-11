@@ -116,66 +116,88 @@ impl Prefs {
     }
 
     /// Best-scoring available lyrics source for this song based on sync richness, line
-    /// completeness, duration coverage, and cross-source text consensus.
+    /// completeness, duration coverage, majority-cluster text consensus, and timing-drift detection.
     pub fn recommended(&self, set: &LyricsSet, track_dur_ms: Option<u32>) -> Option<Provider> {
         let available = self.available(set);
         if available.len() <= 1 {
             return available.first().copied();
         }
-        let candidates: Vec<(usize, Provider, &Lyrics, std::collections::HashSet<String>)> = available
+        struct Cand<'a> {
+            idx: usize,
+            p: Provider,
+            l: &'a Lyrics,
+            toks: std::collections::HashSet<String>,
+            sung_len: usize,
+            timed_words: usize,
+            first_ms: Option<i32>,
+            last_ms: Option<i32>,
+        }
+        let candidates: Vec<Cand<'_>> = available
             .iter()
             .enumerate()
             .filter_map(|(idx, &p)| {
                 let l = set.get(p)?;
-                Some((idx, p, l, lyrics_tokens(l)))
+                let sung: Vec<&Line> = l.lines.iter().filter(|x| !x.instrumental && !x.text.trim().is_empty()).collect();
+                let timed = l.sync != crate::lyrics::Sync::None;
+                let first_ms = timed.then(|| sung.first().map(|x| x.start)).flatten();
+                let last_ms = timed.then(|| sung.last().map(|x| x.end().max(x.start))).flatten();
+                let timed_words = sung.iter().filter(|x| x.parts.iter().any(|pt| pt.dur > 0)).count();
+                Some(Cand {
+                    idx,
+                    p,
+                    l,
+                    toks: lyrics_tokens(l),
+                    sung_len: sung.len(),
+                    timed_words,
+                    first_ms,
+                    last_ms,
+                })
             })
             .collect();
 
-        // Check whether at least two distinct upstream families agree closely on the song text.
-        let mut family_pair_agrees = false;
-        for i in 0..candidates.len() {
-            for j in (i + 1)..candidates.len() {
-                if candidates[i].1.family() != candidates[j].1.family()
-                    && token_jaccard(&candidates[i].3, &candidates[j].3) >= 0.38
-                {
-                    family_pair_agrees = true;
-                    break;
+        // Count how many distinct upstream families agree on the text for each candidate.
+        let cluster_sizes: Vec<usize> = candidates
+            .iter()
+            .map(|c| {
+                let mut fams = std::collections::HashSet::new();
+                fams.insert(c.p.family());
+                for o in &candidates {
+                    if o.p.family() != c.p.family() && token_jaccard(&c.toks, &o.toks) >= 0.30 {
+                        fams.insert(o.p.family());
+                    }
                 }
-            }
-            if family_pair_agrees {
-                break;
-            }
-        }
+                fams.len()
+            })
+            .collect();
+        let max_cluster = cluster_sizes.iter().copied().max().unwrap_or(1);
 
         let total_n = candidates.len();
         candidates
             .iter()
-            .map(|(idx, p, l, toks)| {
+            .enumerate()
+            .map(|(ci, c)| {
                 let mut score: i32 = 0;
-                let sung: Vec<&Line> = l.lines.iter().filter(|x| !x.instrumental && !x.text.trim().is_empty()).collect();
                 // 1. Sync quality (word/syllable with real per-word timings > line > plain).
-                score += match l.sync {
+                score += match c.l.sync {
                     crate::lyrics::Sync::Word => {
-                        let timed_words = sung.iter().filter(|x| x.parts.iter().any(|pt| pt.dur > 0)).count();
-                        if timed_words * 2 >= sung.len().max(1) { 45 } else { 32 }
+                        if c.timed_words * 2 >= c.sung_len.max(1) { 45 } else { 32 }
                     }
                     crate::lyrics::Sync::Line => 30,
                     crate::lyrics::Sync::None => 10,
                 };
                 // 2. Completeness.
-                if sung.len() < 4 {
+                if c.sung_len < 4 {
                     score -= 35;
-                } else if sung.len() < 8 {
+                } else if c.sung_len < 8 {
                     score -= 15;
-                } else if sung.len() >= 12 {
+                } else if c.sung_len >= 12 {
                     score += 10;
                 }
                 // 3. Duration coverage when song length is known and lyrics are timed.
                 if let Some(dur_ms) = track_dur_ms.filter(|&d| d >= 30_000)
-                    && l.sync != crate::lyrics::Sync::None
-                    && let Some(last) = sung.last()
+                    && let Some(last) = c.last_ms
                 {
-                    let last_ms = last.end().max(last.start).max(0) as f32;
+                    let last_ms = last.max(0) as f32;
                     let dur_f = dur_ms as f32;
                     let cov = last_ms / dur_f;
                     if (0.55..=1.10).contains(&cov) {
@@ -186,25 +208,47 @@ impl Prefs {
                         score -= 55;
                     }
                 }
-                // 4. Cross-source consensus across distinct upstream families (catches wrong-song hits).
-                if family_pair_agrees {
-                    let mut best_other = 0.0f32;
-                    for (_, op, _, otoks) in &candidates {
-                        if op.family() != p.family() {
-                            best_other = best_other.max(token_jaccard(toks, otoks));
-                        }
-                    }
-                    if best_other >= 0.42 {
-                        score += 35;
-                    } else if best_other >= 0.24 {
-                        score += 15;
-                    } else if best_other < 0.14 {
-                        score -= 80;
+                // 4. Majority-cluster consensus across distinct upstream families (catches wrong-song
+                // matches even when 2 providers share the same wrong hit while 3-4 agree on the real song).
+                if max_cluster >= 2 {
+                    let cluster = cluster_sizes[ci];
+                    if cluster == max_cluster {
+                        score += 30 + 18 * ((cluster - 1).min(4) as i32);
+                    } else {
+                        score -= 50 * ((max_cluster - cluster) as i32);
                     }
                 }
-                // 5. Gentle tie-breaker respecting the listener's configured provider order.
-                score += (total_n.saturating_sub(*idx)) as i32;
-                (*p, score)
+                // 5. Cross-source timing consensus across >= 3 agreeing timed families:
+                // catches a source whose timestamps are shifted/out-of-sync even with matching text.
+                if let (Some(f0), Some(l0)) = (c.first_ms, c.last_ms) {
+                    let mut by_fam: std::collections::HashMap<&'static str, (i32, i32)> = std::collections::HashMap::new();
+                    by_fam.insert(c.p.family(), (f0, l0));
+                    for o in &candidates {
+                        if let (Some(of), Some(ol)) = (o.first_ms, o.last_ms)
+                            && token_jaccard(&c.toks, &o.toks) >= 0.30
+                        {
+                            by_fam.entry(o.p.family()).or_insert((of, ol));
+                        }
+                    }
+                    if by_fam.len() >= 3 {
+                        let mut firsts: Vec<i32> = by_fam.values().map(|&(f, _)| f).collect();
+                        let mut lasts: Vec<i32> = by_fam.values().map(|&(_, l)| l).collect();
+                        firsts.sort_unstable();
+                        lasts.sort_unstable();
+                        let med_f = firsts[firsts.len() / 2];
+                        let med_l = lasts[lasts.len() / 2];
+                        let df = (f0 - med_f).abs();
+                        let dl = (l0 - med_l).abs();
+                        if df > 3_500 || dl > 5_000 {
+                            score -= 35;
+                        } else if df <= 1_500 && dl <= 2_000 {
+                            score += 12;
+                        }
+                    }
+                }
+                // 6. Gentle tie-breaker respecting the listener's configured provider order.
+                score += (total_n.saturating_sub(c.idx)) as i32;
+                (c.p, score)
             })
             .max_by_key(|&(_, s)| s)
             .map(|(p, _)| p)
@@ -486,5 +530,128 @@ mod tests {
         // Better Lyrics is first in static order, but it's an outlier + way past 182s song duration.
         assert_eq!(p.recommended(&s, Some(182_000)), Some(Provider::UnisonRich));
         assert_eq!(p.choose_for("hongkong", &s, Some(182_000)), Some(Provider::UnisonRich));
+    }
+
+    #[test]
+    fn smart_recommendation_prefers_majority_cluster_over_two_source_wrong_song() {
+        use crate::lyrics::{Part, Sync};
+        let make = |p: Provider, sync: Sync, texts: &[&str], first_ms: i32, last_ms: i32| {
+            let span = (last_ms - first_ms).max(1000);
+            let step = (span / texts.len().max(1) as i32).max(500);
+            let lines = texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let st = first_ms + i as i32 * step;
+                    Line {
+                        start: st,
+                        dur: step - 50,
+                        text: (*t).to_owned(),
+                        parts: if sync == Sync::Word {
+                            vec![Part { start: st, dur: step - 50, text: (*t).to_owned(), bg: false }]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            Lyrics { lines, sync, provider: p, language: None, songwriters: vec![] }
+        };
+        let real = &[
+            "There was something in the air",
+            "So if we never speak again",
+            "At least we still have soul",
+            "In the morning we turned to strangers",
+            "I'm posted in Hong Kong",
+            "Still remember when we met",
+            "We barely knew each other",
+            "Now you're sleeping in my bed",
+            "I'm waiting in Hong Kong",
+            "Then it all becomes empty",
+            "Adding to this undying heartache",
+            "Waiting until the morning comes",
+        ];
+        let wrong = &[
+            "I been tryna call",
+            "I been on my own for long enough",
+            "Maybe you can show me how to love",
+            "I'm going through withdrawals",
+            "You don't even have to do too much",
+            "You can turn me on with just a touch",
+            "I look around and Sin City's cold and empty",
+            "No one's around to judge me",
+            "I can't see clearly when you're gone",
+            "I said ooh I'm blinded by the lights",
+            "No I can't sleep until I feel your touch",
+            "I'm drowning in the night",
+        ];
+        // Reproduces real-world Hong Kong case: Better Lyrics + its LRCLib proxy both returned
+        // Blinding Lights (~190s), while 4 independent families agree on Hong Kong (~188s).
+        let s = LyricsSet {
+            sources: vec![
+                make(Provider::BLyricsRich, Sync::Word, wrong, 27_395, 190_387),
+                make(Provider::LrclibSynced, Sync::Line, wrong, 13_560, 190_300),
+                make(Provider::UnisonRich, Sync::Word, real, 15_650, 188_364),
+                make(Provider::PortatoRich, Sync::Word, real, 15_958, 188_240),
+                make(Provider::LrclibDirectSynced, Sync::Line, real, 15_560, 188_350),
+                make(Provider::LegatoSynced, Sync::Line, real, 15_950, 188_240),
+            ],
+        };
+        let p = Prefs::load(&|_| None);
+        assert_eq!(p.recommended(&s, Some(192_000)), Some(Provider::UnisonRich));
+    }
+
+    #[test]
+    fn smart_recommendation_detects_timing_drift_outlier() {
+        use crate::lyrics::{Part, Sync};
+        let make = |p: Provider, sync: Sync, texts: &[&str], first_ms: i32, last_ms: i32| {
+            let span = (last_ms - first_ms).max(1000);
+            let step = (span / texts.len().max(1) as i32).max(500);
+            let lines = texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let st = first_ms + i as i32 * step;
+                    Line {
+                        start: st,
+                        dur: step - 50,
+                        text: (*t).to_owned(),
+                        parts: if sync == Sync::Word {
+                            vec![Part { start: st, dur: step - 50, text: (*t).to_owned(), bg: false }]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            Lyrics { lines, sync, provider: p, language: None, songwriters: vec![] }
+        };
+        let real = &[
+            "There was something in the air",
+            "So if we never speak again",
+            "At least we still have soul",
+            "In the morning we turned to strangers",
+            "I'm posted in Hong Kong",
+            "Still remember when we met",
+            "We barely knew each other",
+            "Now you're sleeping in my bed",
+            "I'm waiting in Hong Kong",
+            "Then it all becomes empty",
+            "Adding to this undying heartache",
+            "Waiting until the morning comes",
+        ];
+        // Same lyrics text everywhere, but Better Lyrics is shifted +9s out of sync compared to 3 agreeing peers.
+        let s = LyricsSet {
+            sources: vec![
+                make(Provider::BLyricsRich, Sync::Word, real, 24_800, 197_000),
+                make(Provider::UnisonRich, Sync::Word, real, 15_650, 188_364),
+                make(Provider::PortatoRich, Sync::Word, real, 15_958, 188_240),
+                make(Provider::LrclibDirectSynced, Sync::Line, real, 15_560, 188_350),
+            ],
+        };
+        let p = Prefs::load(&|_| None);
+        assert_eq!(p.recommended(&s, Some(192_000)), Some(Provider::UnisonRich));
     }
 }
