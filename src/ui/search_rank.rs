@@ -299,7 +299,7 @@ pub fn pick_top_result(r: &SearchResults, query: &str) -> Option<TopPick> {
             && q_words
                 .iter()
                 .filter(|w| !matches!(w.as_str(), "album" | "deluxe" | "ep"))
-                .all(|w| album_words.contains(*w));
+                .all(|w| album_words.contains(w));
         if (exact_album && !top_song_exact) || strong_album {
             return Some(TopPick {
                 card: album.clone(),
