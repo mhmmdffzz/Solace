@@ -921,6 +921,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
         app.search_synced = q.to_owned();
         app.search_text = q.trim().to_owned();
         app.search_tab = super::SearchTab::All;
+        app.search_sort = super::search_rank::SearchSort::BestMatch;
         app.search_podcasts_loading = false;
     }
     super::shell::search_field(app, ui, ui.available_width().min(560.0));
@@ -976,8 +977,11 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
         return;
     }
     let rows = Rows::new(app, now);
+    let accent = app.accent_color();
     let tab = app.search_tab;
+    let sort = app.search_sort;
     let mut switch_tab: Option<super::SearchTab> = None;
+    let mut next_sort: Option<super::search_rank::SearchSort> = None;
     {
         let Some(r) = &app.search else { return };
         let acts = &mut app.actions;
@@ -990,43 +994,50 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
         ui.add_space(14.0);
         match tab {
             super::SearchTab::All => {
-                // Top result: the first artist when the query names one, otherwise the first song.
-                ui.horizontal_top(|ui| {
-                    if let Some(top) = r.artists.first().filter(|a| a.title.eq_ignore_ascii_case(q.trim())) {
-                        top_result(ui, top, false, false, acts);
-                    } else if let Some(t) = r.tracks.first() {
-                        let c = Card {
-                            title: t.title.clone(),
-                            subtitle: format!("Song • {}", t.artist_line()),
-                            thumbs: t.thumbs.clone(),
-                            target: Target::Song(t.clone()),
-                            round: false,
-                            links: t.artists.clone(),
-                        };
-                        let liked_it = liked.contains(&t.id);
-                        top_result(ui, &c, pick, liked_it, acts);
-                    }
-                    ui.add_space(24.0);
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Songs").font(theme::bold(24.0)));
-                            if r.tracks.len() > 4 {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if pill(ui, "See all", Some(icon::CHEVRON_RIGHT), false).clicked() {
-                                        switch_tab = Some(super::SearchTab::Songs);
-                                    }
-                                });
-                            }
-                        });
-                        ui.add_space(8.0);
-                        for t in r.tracks.iter().take(4) {
-                            let o = RowOpts { pick, ..rows.opts(liked, t, None, true) };
-                            if track_row(ui, t, &o, acts).clicked() {
-                                acts.push(if pick { Action::TransferPick(t.clone()) } else { Action::Radio(t.clone()) });
-                            }
+                let top_pick = super::search_rank::pick_top_result(r, q);
+                let avail_w = ui.available_width();
+                let stacked = avail_w < 760.0;
+                let card_w = if stacked { avail_w.min(460.0) } else { (avail_w * 0.40).clamp(320.0, 420.0) };
+                let draw_songs = |ui: &mut Ui, acts: &mut Vec<Action>, switch_tab: &mut Option<super::SearchTab>| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Songs").font(theme::bold(24.0)));
+                        if r.tracks.len() > 4 {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if pill(ui, "See all", Some(icon::CHEVRON_RIGHT), false).clicked() {
+                                    *switch_tab = Some(super::SearchTab::Songs);
+                                }
+                            });
                         }
                     });
-                });
+                    ui.add_space(8.0);
+                    for t in r.tracks.iter().take(4) {
+                        let o = RowOpts { pick, ..rows.opts(liked, t, None, true) };
+                        if track_row(ui, t, &o, acts).clicked() {
+                            acts.push(if pick { Action::TransferPick(t.clone()) } else { Action::Radio(t.clone()) });
+                        }
+                    }
+                };
+                if stacked {
+                    if let Some(tp) = &top_pick {
+                        let liked_it = tp.track_id.as_ref().is_some_and(|id| liked.contains(id));
+                        top_result(ui, &tp.card, tp.kind_badge, card_w, accent, pick, liked_it, acts);
+                        ui.add_space(20.0);
+                    }
+                    if !r.tracks.is_empty() {
+                        draw_songs(ui, acts, &mut switch_tab);
+                    }
+                } else {
+                    ui.horizontal_top(|ui| {
+                        if let Some(tp) = &top_pick {
+                            let liked_it = tp.track_id.as_ref().is_some_and(|id| liked.contains(id));
+                            top_result(ui, &tp.card, tp.kind_badge, card_w, accent, pick, liked_it, acts);
+                            ui.add_space(24.0);
+                        }
+                        if !r.tracks.is_empty() {
+                            ui.vertical(|ui| draw_songs(ui, acts, &mut switch_tab));
+                        }
+                    });
+                }
                 card_row_plain(ui, "s-artists", "Artists", &r.artists, acts);
                 card_row_plain(ui, "s-albums", "Albums", &r.albums, acts);
                 card_row_plain(ui, "s-pl", "Playlists", &r.playlists, acts);
@@ -1040,13 +1051,20 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
                         if pill(ui, "All results", Some(icon::CHEVRON_LEFT), false).clicked() {
                             switch_tab = Some(super::SearchTab::All);
                         }
+                        ui.add_space(8.0);
+                        for mode in super::search_rank::SearchSort::ALL.into_iter().rev() {
+                            if chip(ui, mode.label(), sort == mode).clicked() {
+                                next_sort = Some(mode);
+                            }
+                        }
                     });
                 });
                 ui.add_space(10.0);
                 if r.tracks.is_empty() {
                     ui.label(RichText::new("No songs found").color(theme::text_dim()));
                 } else {
-                    for t in &r.tracks {
+                    for idx in super::search_rank::sorted_indices(&r.tracks, sort) {
+                        let t = &r.tracks[idx];
                         let o = RowOpts { pick, ..rows.opts(liked, t, None, true) };
                         if track_row(ui, t, &o, acts).clicked() {
                             acts.push(if pick { Action::TransferPick(t.clone()) } else { Action::Radio(t.clone()) });
@@ -1080,6 +1098,9 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     }
     if let Some(next) = switch_tab {
         app.search_tab = next;
+    }
+    if let Some(s) = next_sort {
+        app.search_sort = s;
     }
 }
 
@@ -1136,28 +1157,46 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
 }
 
 /// `pick`: choosing a transfer match, so clicking a song picks it.
-fn top_result(ui: &mut Ui, c: &Card, pick: bool, liked: bool, acts: &mut Vec<Action>) {    ui.vertical(|ui| {
+#[allow(clippy::too_many_arguments)]
+fn top_result(ui: &mut Ui, c: &Card, kind_badge: &str, width: f32, accent: Color32, pick: bool, liked: bool, acts: &mut Vec<Action>) {
+    ui.vertical(|ui| {
         ui.label(RichText::new("Top result").font(theme::bold(24.0)));
         ui.add_space(8.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(420.0, 236.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 236.0), Sense::click());
         let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer(), 0.2);
         ui.painter().rect_filled(rect, 14.0, theme::glass(0.07 + 0.05 * h));
-        let img = Rect::from_min_size(rect.min + vec2(20.0, 20.0), Vec2::splat(110.0));
-        paint_cover(ui, img, &c.thumbs, if c.round { 55.0 } else { theme::card_radius() }, 1.0);
+        ui.painter().rect_stroke(rect, 14.0, egui::Stroke::new(1.0, theme::glass(0.06 + 0.06 * h)), egui::StrokeKind::Inside);
+        let img = Rect::from_min_size(rect.min + vec2(20.0, 20.0), Vec2::splat(104.0));
+        paint_cover(ui, img, &c.thumbs, if c.round { 52.0 } else { theme::card_radius() }, 1.0);
         let x = rect.left() + 20.0;
-        widgets::text_at(ui, pos2(x, img.bottom() + 16.0), &c.title, theme::bold(26.0), theme::text(), rect.width() - 40.0);
-        widgets::linked_text(ui, pos2(x, img.bottom() + 52.0), &c.subtitle, &c.links, theme::regular(14.0), theme::text_dim(), rect.width() - 40.0, acts);
-        // Floating play button
-        let pc = rect.right_bottom() + vec2(-44.0, -44.0 + 6.0 * (1.0 - h));
+        let max_text_w = (rect.width() - 96.0).max(140.0);
+        widgets::text_at(ui, pos2(x, img.bottom() + 14.0), &c.title, theme::bold(25.0), theme::text(), rect.width() - 40.0);
+        // Subtle Spotify-style kind pill ("Artist" / "Song" / "Album") + linked subtitle beside it.
+        let badge_g = widgets::galley(ui, kind_badge, theme::semibold(11.5), theme::text(), 80.0);
+        let badge_w = badge_g.size().x + 16.0;
+        let badge_rect = Rect::from_min_size(pos2(x, img.bottom() + 50.0), vec2(badge_w, 22.0));
+        ui.painter().rect_filled(badge_rect, 11.0, theme::glass(0.14));
+        ui.painter().galley(badge_rect.center() - badge_g.size() / 2.0, badge_g, theme::text());
+        if !c.subtitle.is_empty() {
+            let sub_x = badge_rect.right() + 8.0;
+            let sub_w = (x + max_text_w - sub_x).max(60.0);
+            widgets::linked_text(ui, pos2(sub_x, badge_rect.top() + 2.0), &c.subtitle, &c.links, theme::regular(13.5), theme::text_dim(), sub_w, acts);
+        }
+        // Floating play button tinted with accent color on hover.
+        let pc = rect.right_bottom() + vec2(-42.0, -42.0 + 5.0 * (1.0 - h));
         let pr = Rect::from_center_size(pc, Vec2::splat(52.0));
         let active = widgets::active_state(ui, &c.target);
         let playing = active == Some(true);
         let label = format!("{} {}", if playing { "Pause" } else { "Play" }, c.title);
         let p = named(ui.interact(pr, resp.id.with("play"), Sense::click()), &label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().circle_filled(pc, 26.0, theme::with_alpha(Color32::WHITE, 0.4 + 0.6 * h));
+        let btn_col = theme::lerp_color(theme::with_alpha(accent, 0.85), accent, h);
+        ui.painter().circle_filled(pc + vec2(0.0, 2.0), 26.0, theme::shade(0.28 * (0.4 + 0.6 * h)));
+        ui.painter().circle_filled(pc, 26.0, btn_col);
         let nudge = if playing { 0.0 } else { 1.5 };
-        widgets::play_pause_glyph(ui, pc + vec2(nudge, 0.0), 10.0, Color32::from_gray(15), playing);
+        let lum = 0.299 * accent.r() as f32 + 0.587 * accent.g() as f32 + 0.114 * accent.b() as f32;
+        let fg = if lum > 150.0 { Color32::from_gray(15) } else { Color32::WHITE };
+        widgets::play_pause_glyph(ui, pc + vec2(nudge, 0.0), 10.0, fg, playing);
         if p.clicked() {
             acts.push(match &c.target {
                 _ if active.is_some() => Action::TogglePlay,

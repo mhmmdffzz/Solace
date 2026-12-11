@@ -206,7 +206,8 @@ impl App {
                 self.explore = Some(e);
                 self.loading = false;
             }
-            Resp::Search(r) => {
+            Resp::Search(mut r) => {
+                r.tracks = super::search_rank::rank_tracks(&r.query, &r.tracks, &self.recent_tracks);
                 if self.smoke.as_ref() == Some(&r.query) {
                     self.smoke = None;
                     if !r.tracks.is_empty() {

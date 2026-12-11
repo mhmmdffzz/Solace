@@ -23,6 +23,7 @@ mod pages;
 mod playback;
 mod queue;
 mod responses;
+mod search_rank;
 mod shell;
 mod titlebar;
 pub use titlebar::{custom as custom_titlebar, set_hwnd as set_titlebar_hwnd};
@@ -666,6 +667,7 @@ pub struct App {
     explore: Option<Explore>,
     search: Option<SearchResults>,
     search_tab: SearchTab,
+    search_sort: search_rank::SearchSort,
     /// On-demand podcast episode search results for `(query, episodes)`.
     search_podcasts: Option<(String, Vec<Track>)>,
     search_podcasts_loading: bool,
@@ -1089,6 +1091,7 @@ impl App {
             explore: None,
             search: None,
             search_tab: SearchTab::All,
+            search_sort: search_rank::SearchSort::default(),
             search_podcasts: None,
             search_podcasts_loading: false,
             recent_tracks,
