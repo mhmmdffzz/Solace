@@ -1420,8 +1420,8 @@ fn lyric_band(app: &mut App, ui: &mut Ui, band: Rect, now: f64) {
             )
         }
         _ => {
-            let top_split = band.top() + band.height() * 0.28;
-            let bot_split = band.top() + band.height() * 0.72;
+            let top_split = band.top() + band.height() * 0.27;
+            let bot_split = band.top() + band.height() * 0.73;
             (
                 Rect::from_min_max(pos2(band.left(), top_split), pos2(band.right(), bot_split)),
                 Some(Rect::from_min_max(band.min, pos2(band.right(), top_split))),
@@ -1451,15 +1451,80 @@ fn lyric_band(app: &mut App, ui: &mut Ui, band: Rect, now: f64) {
     }
 }
 
-fn draw_plain_neighbor(ui: &Ui, slot: Rect, clip_band: Rect, text: &str, style: &crate::preset::LyricStyle, size: f32, color: Color32, align: MiniLyricAlign) {
-    let width = (slot.width() - 32.0).max(40.0);
+fn layout_lyric_job(
+    ui: &Ui,
+    text: &str,
+    style: &crate::preset::LyricStyle,
+    size: f32,
+    width: f32,
+    align: MiniLyricAlign,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
     let font = theme::lyric_font_for(&style.font, style.weight, size, text);
-    let g = widgets::galley_wrapped(ui, text, font, color, width, 1);
-    let x = match align {
-        MiniLyricAlign::Center => slot.center().x - g.size().x / 2.0,
-        MiniLyricAlign::Left => slot.left() + 16.0,
+    let halign = match align {
+        MiniLyricAlign::Center => egui::Align::Center,
+        MiniLyricAlign::Left => egui::Align::Min,
     };
-    let at = pos2(x, slot.center().y - g.size().y / 2.0);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font.clone(), color, width.max(40.0));
+    job.wrap.max_rows = usize::MAX;
+    job.wrap.break_anywhere = false;
+    job.wrap.overflow_character = None;
+    job.halign = halign;
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    if !crate::bidi::has_rtl(text) {
+        return g;
+    }
+    let mut rows_text = Vec::with_capacity(g.rows.len());
+    let mut chars = text.chars();
+    for row in &g.rows {
+        let mut s: String = chars.by_ref().take(row.char_count_including_newline().0).collect();
+        if s.ends_with('\n') {
+            s.pop();
+        }
+        rows_text.push(s.trim_end().to_owned());
+    }
+    let mut bjob = crate::bidi::job(&rows_text.join("\n"), font, color);
+    bjob.halign = halign;
+    ui.fonts_mut(|f| f.layout_job(bjob))
+}
+
+/// Fit a mini-player lyric line into `width` x `max_h` without ever truncating with `…`:
+/// shrinks font size smoothly when a line would overflow `max_rows` or `max_h`.
+#[allow(clippy::too_many_arguments)]
+fn fit_lyric_galley(
+    ui: &Ui,
+    text: &str,
+    style: &crate::preset::LyricStyle,
+    start_size: f32,
+    min_size: f32,
+    width: f32,
+    max_h: f32,
+    max_rows: usize,
+    align: MiniLyricAlign,
+    color: Color32,
+) -> (std::sync::Arc<egui::Galley>, f32) {
+    let mut size = start_size.max(min_size);
+    let mut g = layout_lyric_job(ui, text, style, size, width, align, color);
+    for _ in 0..10 {
+        let fits = g.rows.len() <= max_rows && g.size().y <= max_h + 1.0 && g.size().x <= width + 1.0;
+        if fits || size <= min_size + 0.05 {
+            break;
+        }
+        size = (size * 0.88).max(min_size);
+        g = layout_lyric_job(ui, text, style, size, width, align, color);
+    }
+    (g, size)
+}
+
+fn draw_plain_neighbor(ui: &Ui, slot: Rect, clip_band: Rect, text: &str, style: &crate::preset::LyricStyle, size: f32, color: Color32, align: MiniLyricAlign) {
+    let width = (slot.width() - 24.0).max(40.0);
+    let max_rows = if slot.height() >= 34.0 { 2 } else { 1 };
+    let (g, _) = fit_lyric_galley(ui, text, style, size, 9.0, width, (slot.height() - 2.0).max(12.0), max_rows, align, color);
+    let x = match align {
+        MiniLyricAlign::Center => slot.center().x - g.rect.center().x,
+        MiniLyricAlign::Left => slot.left() + 12.0 - g.rect.min.x,
+    };
+    let at = pos2(x, slot.center().y - g.rect.center().y);
     ui.painter().with_clip_rect(clip_band).galley(at, g, color);
 }
 
@@ -1471,16 +1536,15 @@ fn draw_shot(ui: &Ui, slot: Rect, clip_band: Rect, sh: &Shot, style: &crate::pre
     if a <= 0.01 {
         return;
     }
-    let width = (slot.width() - 32.0).max(40.0);
-    let max_rows = if allow_two_rows { 2 } else { 1 };
-    let font = theme::lyric_font_for(&style.font, style.weight, size, &sh.text);
+    let width = (slot.width() - 24.0).max(40.0);
+    let max_rows = if allow_two_rows || slot.height() >= 36.0 { 2 } else { 1 };
     let dim = theme::with_alpha(lit, 0.34 * a);
-    let g = widgets::galley_wrapped(ui, &sh.text, font.clone(), dim, width, max_rows);
+    let (g, fitted_size) = fit_lyric_galley(ui, &sh.text, style, size, 10.0, width, (slot.height() - 2.0).max(14.0), max_rows, align, dim);
     let x = match align {
-        MiniLyricAlign::Center => slot.center().x - g.size().x / 2.0,
-        MiniLyricAlign::Left => slot.left() + 16.0,
+        MiniLyricAlign::Center => slot.center().x - g.rect.center().x,
+        MiniLyricAlign::Left => slot.left() + 12.0 - g.rect.min.x,
     };
-    let at = pos2(x, slot.center().y - g.size().y / 2.0 + dy);
+    let at = pos2(x, slot.center().y - g.rect.center().y + dy);
     // A line on its way in or out is partly outside the band; the strip under it isn't
     // the line's to write on.
     let p = ui.painter().with_clip_rect(clip_band);
@@ -1489,7 +1553,7 @@ fn draw_shot(ui: &Ui, slot: Rect, clip_band: Rect, sh: &Shot, style: &crate::pre
         return;
     };
     let color = theme::with_alpha(lit, a);
-    let said = widgets::galley_wrapped(ui, &sh.text, font, color, width, max_rows);
+    let said = layout_lyric_job(ui, &sh.text, style, fitted_size, width, align, color);
     let (row, edge) = lit_edge(&g, chars);
     for (ri, r) in said.rows.iter().enumerate().take(row + 1) {
         let right = if ri == row { at.x + edge } else { clip_band.right() };
