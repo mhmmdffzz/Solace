@@ -641,6 +641,9 @@ pub struct Backend {
     /// High quality: with Premium, every song goes through the signed-in web player
     /// for its 256 kbps stream instead of the anonymous 128 kbps one.
     hq: Arc<std::sync::atomic::AtomicBool>,
+    /// The visionOS player's file URLs were refused past 1 MiB this session (YouTube
+    /// wants a PO token for them on this network): songs play from its HLS segments.
+    visionos_hls: Arc<std::sync::atomic::AtomicBool>,
     /// Streaming audio quality preference (`AudioQuality as u8`).
     audio_quality: Arc<AtomicU8>,
     /// Preferred YouTube codec (`CodecPref as u8`).
@@ -718,6 +721,7 @@ impl Backend {
             jsc,
             premium: Arc::new(tokio::sync::Mutex::new(Err(None))),
             hq: Default::default(),
+            visionos_hls: Default::default(),
             audio_quality: Arc::new(AtomicU8::new(AudioQuality::High as u8)),
             codec_pref: Arc::new(AtomicU8::new(CodecPref::Auto as u8)),
             song_cache_mb: Arc::new(AtomicU32::new(0)),
@@ -1325,7 +1329,15 @@ impl Backend {
         let reverted = self.reverted.lock().unwrap().contains(&video_id);
         let replay = self.current.lock().unwrap().take().filter(|(id, s)| !reverted && *id == video_id && s.is_complete()).map(|(_, s)| s);
         let ready = match prefetched {
-            Some((id, s)) if id == video_id => Some(s),
+            // Not one whose download failed (refused, say): that opens afresh.
+            // Nor a file stream fetched before file streams turned out to be cut off.
+            Some((id, s))
+                if id == video_id
+                    && s.error().is_none()
+                    && !(self.visionos_hls.load(Ordering::Relaxed) && s.segments.is_none() && !s.is_complete()) =>
+            {
+                Some(s)
+            }
             // Replaying the current song keeps the next one's prefetch.
             other if replay.is_some() => {
                 *self.prefetched.lock().unwrap() = other;
@@ -1630,14 +1642,32 @@ impl Backend {
         if let Some(data) = s.data {
             return Ok(Shared::from_bytes_with_format(data, s.duration_ms, s.loudness_db, s.format, s.info));
         }
-        let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, prefetch);
+        match &s.starts {
+            Some(starts) => log::info!("stream {video_id}: {} HLS segments from {source:?}", starts.len()),
+            None => log::info!("stream {video_id}: {} bytes from {source:?}", s.size),
+        }
+        let shared = s.buffer(prefetch);
         let http = self.http();
         let refresher = Some(self.refresher(source, video_id, s.format, track.cloned()));
-        let shared_dl = shared.clone();
+        let (this, shared_dl) = (self.clone(), shared.clone());
         let cache_dir = self.data_dir.join("song-cache").join("audio");
         let cache_limit = self.song_cache_mb.clone();
         self.rt.spawn(async move {
-            stream::download(http, s.url, s.user_agent, shared_dl.clone(), refresher, s.ranging).await;
+            stream::download(http, s.media, s.user_agent, shared_dl.clone(), refresher, s.ranging).await;
+            // Fresh visionOS file URLs refused too: YouTube wants a PO token for them
+            // here, past the first MiB. Its HLS segments play without one; the song
+            // reopens where it stopped, and the rest of the session goes that way.
+            if source == Source::VisionOs && shared_dl.refused() {
+                if !this.visionos_hls.swap(true, Ordering::Relaxed) {
+                    log::warn!("visionOS file streams are refused here past 1 MiB; playing HLS from now on");
+                }
+                this.resolved_cache.lock().unwrap().clear();
+                if let Some((_, old)) = this.prefetched.lock().unwrap().take() {
+                    if old.segments.is_none() && !old.is_complete() {
+                        old.cancel();
+                    }
+                }
+            }
             let limit_mb = cache_limit.load(Ordering::Relaxed);
             if limit_mb > 0 && shared_dl.error().is_none() && shared_dl.is_complete() {
                 if let Some(bytes) = shared_dl.bytes() {
@@ -1669,7 +1699,7 @@ impl Backend {
                 let s = this.resolve_from(source, &id, format.clone(), track.as_ref()).await?;
                 // The buffer is laid out for the format it started with.
                 anyhow::ensure!(s.format == format, "the stream changed format");
-                Ok(s.url)
+                Ok(s.media)
             })
         })
     }
@@ -1678,8 +1708,8 @@ impl Backend {
     async fn download(&self, t: &Track, for_video: Option<String>) -> anyhow::Result<PathBuf> {
         let (source, s) = self.resolve(&t.id, true, Some(t), false, false).await?;
         log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
-        let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, false);
-        stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format, None)), s.ranging).await;
+        let shared = s.buffer(false);
+        stream::download(self.http(), s.media, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format, None)), s.ranging).await;
         if let Some(e) = shared.error() {
             anyhow::bail!("{e}");
         }
@@ -1732,8 +1762,9 @@ impl Backend {
         // install, a new player version: ~5 s or more), play standard quality at once.
         // Without Premium it's never prepared, and standard quality is all there is.
         let solver_ready = self.jsc.ready();
+        let use_hls = !best && self.visionos_hls.load(Ordering::Relaxed);
         let opus = if best || codec == CodecPref::Aac { stream::Format::Aac } else { stream::Format::Opus };
-        let cache_key = format!("{video_id}:{hq}:{solver_ready}:{}:{}", quality.key(), codec.key());
+        let cache_key = format!("{video_id}:{hq}:{solver_ready}:{use_hls}:{}:{}", quality.key(), codec.key());
         if !best {
             const RESOLVED_TTL: std::time::Duration = std::time::Duration::from_secs(20 * 60);
             let cached = {
@@ -1775,6 +1806,18 @@ impl Backend {
                 Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
             }
         }
+        // Where visionOS file URLs are cut off at 1 MiB, its HLS segments play instead;
+        // downloads still take a file stream (and age-restricted songs still go to the account).
+        if use_hls {
+            match self.resolve_from(Source::VisionOsHls, video_id, stream::Format::Aac, None).await {
+                Ok(s) => {
+                    remember(Source::VisionOsHls, &s);
+                    return Ok((Source::VisionOsHls, s));
+                }
+                Err(e) if needs_account(&e) => {}
+                Err(e) => log::warn!("HLS stream failed for {video_id} ({e:#}); trying the file stream"),
+            }
+        }
         match self.resolve_from(Source::VisionOs, video_id, opus, None).await {
             Ok(s) => {
                 remember(Source::VisionOs, &s);
@@ -1800,7 +1843,8 @@ impl Backend {
     /// from it). The hi-res source re-resolves by searching for `track` again.
     async fn resolve_from(&self, source: Source, video_id: &str, format: stream::Format, track: Option<&Track>) -> anyhow::Result<ResolvedStream> {
         let plain = |s: innertube::Stream, ua: &str| ResolvedStream {
-            url: s.url,
+            media: stream::Media::File(s.url),
+            starts: None,
             size: s.size,
             duration_ms: s.duration_ms,
             user_agent: ua.to_owned(),
@@ -1815,6 +1859,22 @@ impl Backend {
                 let itags = yt_itags(self.audio_quality(), self.codec_pref(), format == stream::Format::Aac);
                 plain(self.visionos_stream(video_id, itags).await?, innertube::UA)
             }
+            Source::VisionOsHls => {
+                let s = self.visionos_hls(video_id).await?;
+                let (starts, urls) = s.segments.into_iter().unzip();
+                ResolvedStream {
+                    media: stream::Media::Segments(urls),
+                    starts: Some(starts),
+                    size: 0,
+                    duration_ms: s.duration_ms,
+                    user_agent: innertube::UA.to_owned(),
+                    loudness_db: s.loudness_db,
+                    format: stream::Format::Aac,
+                    info: None,
+                    ranging: stream::Ranging::Query,
+                    data: None,
+                }
+            }
             Source::WebMusic => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
                 plain(session.audio_stream(&self.http(), &self.jsc, video_id).await?, webmusic::UA)
@@ -1825,7 +1885,7 @@ impl Backend {
                 // Cookies Google replaced while yt-dlp used the session.
                 self.api.keep(&session, s.replaced.iter().map(String::as_str));
                 // yt-dlp's JSON doesn't carry YouTube's loudness figure.
-                ResolvedStream { url: s.url, size: s.size, duration_ms: s.duration_ms, user_agent: s.user_agent, loudness_db: None, format: stream::Format::Aac, info: None, ranging: stream::Ranging::Query, data: None }
+                ResolvedStream { media: stream::Media::File(s.url), starts: None, size: s.size, duration_ms: s.duration_ms, user_agent: s.user_agent, loudness_db: None, format: stream::Format::Aac, info: None, ranging: stream::Ranging::Query, data: None }
             }
             Source::HiRes => {
                 let track = track.ok_or_else(|| anyhow::anyhow!("no song to look up"))?;
@@ -1846,7 +1906,8 @@ impl Backend {
             return None;
         };
         Some(ResolvedStream {
-            url: found.url,
+            media: stream::Media::File(found.url),
+            starts: None,
             size: found.size,
             duration_ms: found.duration_ms,
             user_agent: hires::agent().to_owned(),
@@ -1898,6 +1959,19 @@ impl Backend {
                 log::warn!("Premium check failed: {e:#}");
                 *premium = Err(Some(std::time::Instant::now()));
                 false
+            }
+        }
+    }
+
+    async fn visionos_hls(&self, video_id: &str) -> anyhow::Result<innertube::HlsStream> {
+        let vd = self.api.visitor_data(false).await?;
+        match innertube::hls_audio(&self.http(), video_id, &vd).await {
+            Ok(s) => Ok(s),
+            Err(e) if needs_account(&e) => Err(e),
+            Err(e) => {
+                log::info!("visionOS player (HLS): {e:#}; retrying with new visitor data");
+                let vd = self.api.visitor_data(true).await?;
+                innertube::hls_audio(&self.http(), video_id, &vd).await
             }
         }
     }
@@ -2050,10 +2124,10 @@ impl Backend {
         let shared = if let Some(data) = s.data {
             Shared::from_bytes_with_format(data, s.duration_ms, s.loudness_db, s.format.clone(), s.info.clone())
         } else {
-            let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info.clone(), false);
+            let shared = s.buffer(false);
             self.rt.spawn(stream::download(
                 self.http(),
-                s.url,
+                s.media,
                 s.user_agent,
                 shared.clone(),
                 Some(self.refresher(source, &video_id, s.format.clone(), Some(track.clone()))),
@@ -2210,9 +2284,11 @@ fn reports_plays() -> bool {
     std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_REPORT_PLAYS").is_some()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Source {
     VisionOs,
+    /// The visionOS player's HLS segments: where its file URLs are cut off at 1 MiB.
+    VisionOsHls,
     WebMusic,
     YtDlp,
     /// The listener's own addon server (see `hires`).
@@ -2221,7 +2297,10 @@ enum Source {
 
 #[derive(Clone)]
 struct ResolvedStream {
-    url: String,
+    media: stream::Media,
+    /// HLS: each segment's start (s).
+    starts: Option<Vec<f64>>,
+    /// Bytes (a file; 0 for segments).
     size: u64,
     duration_ms: u64,
     user_agent: String,
@@ -2233,6 +2312,16 @@ struct ResolvedStream {
     ranging: stream::Ranging,
     /// Already-decoded audio (Dolby Atmos out of DASH): no download to run.
     data: Option<Vec<u8>>,
+}
+
+impl ResolvedStream {
+    /// A buffer laid out for this stream. `head_only`: a prefetch's.
+    fn buffer(&self, head_only: bool) -> Arc<Shared> {
+        match &self.starts {
+            Some(starts) => Shared::segmented(starts.clone(), self.duration_ms, self.loudness_db, head_only),
+            None => Shared::new(self.size, self.duration_ms, self.loudness_db, self.format.clone(), self.info.clone(), head_only),
+        }
+    }
 }
 
 /// The anonymous visionOS player refused because the song needs an account:
@@ -2340,6 +2429,8 @@ mod explore_tests {
             duration_ms: 182_000,
             loudness_db: Some(-1.5),
             info: None,
+            hls_starts: None,
+            hls_lens: None,
         };
         let k1 = song_cache_key("abc123", AudioQuality::High, CodecPref::Auto);
         let k2 = song_cache_key("def456", AudioQuality::High, CodecPref::Auto);
@@ -2353,6 +2444,23 @@ mod explore_tests {
         assert_eq!(loaded.duration_ms, 182_000);
         assert_eq!(loaded.format, stream::Format::Opus);
         assert!(loaded.cached.load(Ordering::Relaxed));
+        // HLS segmented cache roundtrip.
+        let hls_meta = SongCacheMeta {
+            format_tag: "hls".into(),
+            hint: None,
+            mime: None,
+            duration_ms: 14_000,
+            loudness_db: Some(-2.0),
+            info: None,
+            hls_starts: Some(vec![0.0, 7.0]),
+            hls_lens: Some(vec![120, 80]),
+        };
+        let kh = song_cache_key("hls789", AudioQuality::High, CodecPref::Auto);
+        save_cached_song(&dir, &kh, &vec![3u8; 200], &hls_meta, 10_000);
+        let loaded_h = load_cached_song(&dir, &kh).expect("hls cached");
+        assert_eq!(loaded_h.segments.as_deref(), Some(&[0.0, 7.0][..]));
+        assert_eq!(loaded_h.block_lens(), Some(vec![120, 80]));
+        assert!(loaded_h.cached.load(Ordering::Relaxed));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2380,10 +2488,27 @@ struct SongCacheMeta {
     duration_ms: u64,
     loudness_db: Option<f32>,
     info: Option<hires::Info>,
+    #[serde(default)]
+    hls_starts: Option<Vec<f64>>,
+    #[serde(default)]
+    hls_lens: Option<Vec<usize>>,
 }
 
 impl SongCacheMeta {
     fn from_shared(s: &Shared) -> Option<Self> {
+        if let Some(starts) = &s.segments {
+            let lens = s.block_lens()?;
+            return Some(Self {
+                format_tag: "hls".to_owned(),
+                hint: None,
+                mime: None,
+                duration_ms: s.duration_ms,
+                loudness_db: s.loudness_db,
+                info: None,
+                hls_starts: Some(starts.to_vec()),
+                hls_lens: Some(lens),
+            });
+        }
         let (tag, hint, mime) = s.format.cache_tag()?;
         Some(Self {
             format_tag: tag.to_owned(),
@@ -2392,6 +2517,8 @@ impl SongCacheMeta {
             duration_ms: s.duration_ms,
             loudness_db: s.loudness_db,
             info: s.info.clone(),
+            hls_starts: None,
+            hls_lens: None,
         })
     }
 }
@@ -2409,12 +2536,17 @@ fn load_cached_song(dir: &Path, key: &str) -> Option<Arc<Shared>> {
     let bin = dir.join(format!("{key}.bin"));
     let meta_path = dir.join(format!("{key}.meta.json"));
     let meta: SongCacheMeta = serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
-    let format = stream::Format::from_cache_tag(&meta.format_tag, meta.hint.as_deref(), meta.mime)?;
     let data = std::fs::read(&bin).ok()?;
     if data.is_empty() {
         return None;
     }
     let _ = std::fs::File::options().write(true).open(&bin).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if meta.format_tag == "hls" {
+        let starts = meta.hls_starts?;
+        let lens = meta.hls_lens?;
+        return Shared::from_cached_segments(data, starts, &lens, meta.duration_ms, meta.loudness_db);
+    }
+    let format = stream::Format::from_cache_tag(&meta.format_tag, meta.hint.as_deref(), meta.mime)?;
     let shared = Shared::from_bytes_with_format(data, meta.duration_ms, meta.loudness_db, format, meta.info);
     shared.cached.store(true, Ordering::Relaxed);
     Some(shared)

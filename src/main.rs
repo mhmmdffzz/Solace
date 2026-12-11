@@ -4,6 +4,7 @@ mod appicon;
 mod apple;
 mod artist_signature;
 mod fullscreen;
+mod hls;
 mod proxy;
 mod renderer;
 mod art;
